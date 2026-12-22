@@ -31,13 +31,12 @@ export default function LiveStatusView({ trains, defaultDate, initialTrainId, th
         ? initialTrainId
         : String(trains[0].id);
       setSelectedId(firstId);
-      fetchStatus(firstId, date);
     }
-  }, [trains]);
+  }, [trains, initialTrainId]);
 
   useEffect(() => {
     if (selectedId) fetchStatus(selectedId, date);
-  }, []);
+  }, [selectedId, date]);
 
   const selectedTrain = trains.find(t => String(t.id) === selectedId);
 
@@ -59,7 +58,6 @@ export default function LiveStatusView({ trains, defaultDate, initialTrainId, th
             onChange={e => {
               setSelectedId(e.target.value);
               onTrackChange?.(e.target.value);
-              fetchStatus(e.target.value, date);
             }}
           >
             {trains.map(t => (
@@ -75,10 +73,7 @@ export default function LiveStatusView({ trains, defaultDate, initialTrainId, th
             type="date"
             className="text-input"
             value={date}
-            onChange={e => {
-              setDate(e.target.value);
-              fetchStatus(selectedId, e.target.value);
-            }}
+            onChange={e => setDate(e.target.value)}
             required
           />
         </label>

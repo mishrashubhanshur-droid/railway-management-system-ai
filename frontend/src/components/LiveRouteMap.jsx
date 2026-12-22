@@ -35,21 +35,17 @@ export default function LiveRouteMap({ stops, fromIdx, toIdx, localRatio, phase,
     };
   }, []);
 
-  // Update tiles when light/dark theme changes
+  // Free OpenStreetMap tiles (no API key / no watermark required)
   useEffect(() => {
     const map = mapRef.current;
     if (!map) return;
-    if (tileRef.current) map.removeLayer(tileRef.current);
+    if (tileRef.current) return;
 
-    const url = theme === "dark"
-      ? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-      : "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png";
-
-    tileRef.current = L.tileLayer(url, {
-      maxZoom: 14,
-      attribution: "&copy; OpenStreetMap &copy; CARTO",
+    tileRef.current = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
+      maxZoom: 18,
+      attribution: "&copy; OpenStreetMap contributors",
     }).addTo(map);
-  }, [theme]);
+  }, []);
 
   // Fit bounds & draw static route + station markers whenever stops change
   useEffect(() => {
@@ -124,7 +120,7 @@ export default function LiveRouteMap({ stops, fromIdx, toIdx, localRatio, phase,
   }, [stops, fromIdx, toIdx, localRatio, phase]);
 
   return (
-    <div className="map-card">
+    <div className={`map-card ${theme === "dark" ? "map-dark" : ""}`}>
       <div className="map-canvas" ref={containerRef} />
       <div className="map-legend">
         <span><i className="leg-dot done" /> Covered</span>

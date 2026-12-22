@@ -1939,3 +1939,6 @@ button:active:not(:disabled) { transform: scale(0.98); }
   .map-canvas { height: 280px; }
   .kpi-grid { grid-template-columns: repeat(2, 1fr) !important; }
 }
+.map-dark .leaflet-tile-pane {
+  filter: invert(100%) hue-rotate(180deg) brightness(92%) contrast(92%);
+}
