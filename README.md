@@ -1,8 +1,8 @@
-# RailMate — Railway Fares, Schedules & Live Tracker
+# RailMitra — Railway Fares, Schedules & Live Tracker
 
 A clean, full-stack Indian Railways fare explorer, timetable viewer, and **Where Is My Train**-style live tracker built with React, Vite, Express, and SQLite.
 
-**Live Site:** https://railmatexyz.vercel.app
+**Live Site:** https://railmitraxyz.vercel.app
 
 ## Features
 - **Train Search & IRCTC-Aligned Fares:** Search 12 major Indian Railways routes across 41 stations with station autocomplete, class filter (`1A`, `2A`, `3A`, `SL`, `EC`, `CC`, `2S`), sorting (Departure / Fastest / Lowest Fare), and clear **`~₹` approx.** base fare badges.
@@ -34,4 +34,4 @@ Copy `backend/.env.example` to `backend/.env`:
 - `GEMINI_API_KEY` or `OPENAI_API_KEY` — Optional LLM provider for the assistant
 
 ## Disclaimer
-Ticket prices displayed are approximate Indian Railways (IRCTC) base fares. Exact live fares may vary by journey date, dynamic flexi-fare pricing, catering choices, and GST. RailMate is not affiliated with IRCTC and does not issue tickets — use official [irctc.co.in](https://www.irctc.co.in/nget/train-search) for actual bookings.
+Ticket prices displayed are approximate Indian Railways (IRCTC) base fares. Exact live fares may vary by journey date, dynamic flexi-fare pricing, catering choices, and GST. RailMitra is not affiliated with IRCTC and does not issue tickets — use official [irctc.co.in](https://www.irctc.co.in/nget/train-search) for actual bookings.

@@ -152,7 +152,7 @@ router.get("/:id/status", async (req, res) => {
 
   const schedule = computeScheduleProgress(train, date);
   res.json({
-    success: true, source: "RailMate Inbuilt Timetable API", mode: "inbuilt",
+    success: true, source: "RailMitra Inbuilt Timetable API", mode: "inbuilt",
     data: { trainId: train.id, trainNumber: train.number, trainName: train.name, date, coaches: train.coaches || [], ...schedule },
   });
 });

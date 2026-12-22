@@ -1,6 +1,6 @@
 {
-  "name": "RailMate — Railway Fares & Live Tracker",
-  "short_name": "RailMate",
+  "name": "RailMitra — Railway Fares & Live Tracker",
+  "short_name": "RailMitra",
   "description": "Indian Railways indicative fare explorer, timetables, coach guide, and Where Is My Train-style live tracker.",
   "start_url": "/",
   "display": "standalone",

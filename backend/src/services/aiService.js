@@ -7,7 +7,7 @@ export function getAiProviderStatus() {
   if (process.env.OPENAI_API_KEY) {
     return { configured: true, mode: "external", provider: "OpenAI", model: process.env.OPENAI_MODEL || "gpt-4o-mini" };
   }
-  return { configured: true, mode: "inbuilt", provider: "RailMate Assistant", model: "Schedule & Fare Engine" };
+  return { configured: true, mode: "inbuilt", provider: "RailMitra Assistant", model: "Schedule & Fare Engine" };
 }
 
 function buildSystemContext() {
@@ -16,7 +16,7 @@ function buildSystemContext() {
     `#${t.number} ${t.name} (${t.type}): ${t.from} (${t.departure}) -> ${t.to} (${t.arrival}), ${t.duration}, ${t.days}, fares=${Object.entries(t.classFares).map(([c, f]) => `${c}:₹${f}`).join("/")}`
   ).join("\n");
 
-  return `You are RailMate Assistant. Answer concisely using ONLY the train schedule and indicative IRCTC fare data below.
+  return `You are RailMitra Assistant. Answer concisely using ONLY the train schedule and indicative IRCTC fare data below.
 Do not pretend to book tickets; remind users to book actual tickets on irctc.co.in.
 
 Trains:
@@ -78,7 +78,7 @@ function inbuiltAssistantReply(message) {
   }
 
   if (/(book|ticket.*book|reserve|buy)/.test(text)) {
-    return `RailMate shows schedules, indicative IRCTC fares, and live timetable tracking only. To book a real confirmed ticket, use the "Book on IRCTC" button on any train card (https://www.irctc.co.in/nget/train-search).`;
+    return `RailMitra shows schedules, indicative IRCTC fares, and live timetable tracking only. To book a real confirmed ticket, use the "Book on IRCTC" button on any train card (https://www.irctc.co.in/nget/train-search).`;
   }
 
   if (/(cheap|lowest|budget|sast|kiraya|price|fare)/.test(text) && !/(delhi|patna|mumbai|howrah|lucknow|varanasi|chennai|bengaluru|guwahati)/.test(text)) {
@@ -93,7 +93,7 @@ function inbuiltAssistantReply(message) {
 
   if (/(stat|how many|kitni train|station|summary)/.test(text)) {
     const stations = getAllStationsFromDb();
-    return `RailMate currently covers ${trains.length} trains across ${stations.length} stations with indicative IRCTC class-wise fares.`;
+    return `RailMitra currently covers ${trains.length} trains across ${stations.length} stations with indicative IRCTC class-wise fares.`;
   }
 
   const matchedTrains = trains.filter(t =>
@@ -130,7 +130,7 @@ export async function getAssistantReply(message) {
         : await callOpenAI(message, buildSystemContext());
       return { reply, provider: providerInfo.provider, model: providerInfo.model };
     } catch {
-      return { reply: inbuiltAssistantReply(message), provider: "RailMate Assistant", model: "Schedule & Fare Engine" };
+      return { reply: inbuiltAssistantReply(message), provider: "RailMitra Assistant", model: "Schedule & Fare Engine" };
     }
   }
   return { reply: inbuiltAssistantReply(message), provider: providerInfo.provider, model: providerInfo.model };

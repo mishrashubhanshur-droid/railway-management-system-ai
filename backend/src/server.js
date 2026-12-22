@@ -15,7 +15,7 @@ app.use(cors({ origin: process.env.CLIENT_ORIGIN || true }));
 app.use(express.json({ limit: "1mb" }));
 app.use(attachUser);
 
-app.get("/api/health", (_req, res) => res.json({ success: true, message: "RailMate API is running" }));
+app.get("/api/health", (_req, res) => res.json({ success: true, message: "RailMitra API is running" }));
 
 app.get("/api/system/status", (_req, res) => {
   res.json({

@@ -55,8 +55,8 @@ function readInitialParams() {
 export default function App() {
   const init = useMemo(() => readInitialParams(), []);
 
-  const [theme, setTheme] = useState(() => localStorage.getItem("railmate_theme") || "light");
-  const [lang, setLang] = useState(() => localStorage.getItem("railmate_lang") || "en");
+  const [theme, setTheme] = useState(() => localStorage.getItem("railmitra_theme") || "light");
+  const [lang, setLang] = useState(() => localStorage.getItem("railmitra_lang") || "en");
   const tCopy = COPY[lang] || COPY.en;
 
   const [activeTab, setActiveTab] = useState(init.track ? "live" : "search");
@@ -75,7 +75,7 @@ export default function App() {
   const [noticeTone, setNoticeTone] = useState("info");
 
   const [favorites, setFavorites] = useState(() => {
-    try { return JSON.parse(localStorage.getItem("railmate_favs") || "[]"); } catch { return []; }
+    try { return JSON.parse(localStorage.getItem("railmitra_favs") || "[]"); } catch { return []; }
   });
   const [compareIds, setCompareIds] = useState([]);
   const [compareOpen, setCompareOpen] = useState(false);
@@ -83,7 +83,7 @@ export default function App() {
   const [coachOpen, setCoachOpen] = useState(false);
   const [cmdOpen, setCmdOpen] = useState(false);
 
-  const [token, setToken] = useState(() => localStorage.getItem("railmate_token") || "");
+  const [token, setToken] = useState(() => localStorage.getItem("railmitra_token") || "");
   const [user, setUser] = useState(null);
   const [authOpen, setAuthOpen] = useState(false);
 
@@ -101,15 +101,15 @@ export default function App() {
   // Persist dark/light theme on root element
   useEffect(() => {
     document.documentElement.setAttribute("data-theme", theme);
-    localStorage.setItem("railmate_theme", theme);
+    localStorage.setItem("railmitra_theme", theme);
   }, [theme]);
 
   useEffect(() => {
-    localStorage.setItem("railmate_lang", lang);
+    localStorage.setItem("railmitra_lang", lang);
   }, [lang]);
 
   useEffect(() => {
-    localStorage.setItem("railmate_favs", JSON.stringify(favorites));
+    localStorage.setItem("railmitra_favs", JSON.stringify(favorites));
   }, [favorites]);
 
   // Global Ctrl+K / Cmd+K shortcut for Command Palette
@@ -147,7 +147,7 @@ export default function App() {
     if (!existingToken) return;
     try {
       const r = await fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${existingToken}` } });
-      if (!r.ok) { localStorage.removeItem("railmate_token"); setToken(""); setUser(null); return; }
+      if (!r.ok) { localStorage.removeItem("railmitra_token"); setToken(""); setUser(null); return; }
       const d = await r.json();
       setUser(d.user);
     } catch { /* ignore */ }
@@ -204,7 +204,7 @@ export default function App() {
   }, []);
 
   function handleAuthenticated(newToken, loggedInUser, message) {
-    localStorage.setItem("railmate_token", newToken);
+    localStorage.setItem("railmitra_token", newToken);
     setToken(newToken);
     setUser(loggedInUser);
     setAuthOpen(false);
@@ -213,7 +213,7 @@ export default function App() {
   }
 
   function handleLogout() {
-    localStorage.removeItem("railmate_token");
+    localStorage.removeItem("railmitra_token");
     setToken("");
     setUser(null);
     showNotice("Signed out.", "info");
@@ -293,7 +293,7 @@ export default function App() {
       <header className="topbar no-print">
         <a className="brand" href="#top" onClick={e => { e.preventDefault(); setActiveTab("search"); }}>
           <span className="brand-icon"><TrainFront size={20} /></span>
-          <span>Rail<span className="brand-accent">Mate</span><small>{tCopy.brandSub}</small></span>
+          <span>Rail<span className="brand-accent">Mitra</span><small>{tCopy.brandSub}</small></span>
         </a>
         <nav className="nav-tabs">
           <button className={activeTab === "search" ? "active" : ""} onClick={() => { setActiveTab("search"); syncUrl("search", from, to, date, ""); }}>
@@ -620,7 +620,7 @@ export default function App() {
       <footer className="no-print">
         <a className="brand footer-brand" href="#top" onClick={e => { e.preventDefault(); setActiveTab("search"); }}>
           <span className="brand-icon"><TrainFront size={18} /></span>
-          <span>Rail<span className="brand-accent">Mate</span><small>{tCopy.brandSub}</small></span>
+          <span>Rail<span className="brand-accent">Mitra</span><small>{tCopy.brandSub}</small></span>
         </a>
         <span>{tCopy.footerNote}</span>
       </footer>
@@ -650,7 +650,7 @@ export default function App() {
           <section className="chat-panel" onClick={e => e.stopPropagation()}>
             <div className="chat-header">
               <div className="chat-avatar"><MessageSquare size={18} /></div>
-              <div><strong>RailMate Assistant</strong><small><span className="live-dot"></span> Online</small></div>
+              <div><strong>RailMitra Assistant</strong><small><span className="live-dot"></span> Online</small></div>
               <button onClick={() => setChatOpen(false)} className="close-chat" aria-label="Close chat"><X /></button>
             </div>
             <div className="chat-messages">
