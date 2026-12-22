@@ -1,0 +1,10 @@
+node_modules
+backend/node_modules
+frontend/node_modules
+backend/railway.db
+backend/railway.db-shm
+backend/railway.db-wal
+.env
+backend/.env
+frontend/.env
+.git
