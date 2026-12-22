@@ -8,7 +8,7 @@ import statsRouter from "./routes/stats.js";
 import authRouter from "./routes/auth.js";
 import { attachUser } from "./services/authService.js";
 import { getAiProviderStatus } from "./services/aiService.js";
-import { countTrains, getAllStationsFromDb } from "./services/trainRepository.js";
+import { countStations, countTrains } from "./services/trainRepository.js";
 
 export const app = express();
 app.use(cors({ origin: process.env.CLIENT_ORIGIN || true }));
@@ -25,7 +25,7 @@ app.get("/api/system/status", (_req, res) => {
         connected: true,
         engine: "SQLite (WAL)",
         trains: countTrains(),
-        stations: getAllStationsFromDb().length,
+        stations: countStations(),
         users: db.prepare("SELECT COUNT(*) AS c FROM users").get().c,
       },
       fareService: {

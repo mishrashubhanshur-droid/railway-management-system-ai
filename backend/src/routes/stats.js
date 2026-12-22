@@ -1,51 +1,33 @@
 import { Router } from "express";
 import db from "../db.js";
-import { countTrains, getAllStationsFromDb, listTrains } from "../services/trainRepository.js";
+import { countStations, countTrains } from "../services/trainRepository.js";
 
 const router = Router();
 
 router.get("/", (_req, res) => {
-  const trains = listTrains();
-  const stations = getAllStationsFromDb();
-  const users = db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
-
-  const byTypeMap = {};
-  const classFareSums = {};
-  const classFareCounts = {};
-  let minFare = Infinity;
-  let maxFare = 0;
-
-  for (const t of trains) {
-    byTypeMap[t.type] = (byTypeMap[t.type] || 0) + 1;
-    for (const [cls, fare] of Object.entries(t.classFares || {})) {
-      classFareSums[cls] = (classFareSums[cls] || 0) + Number(fare);
-      classFareCounts[cls] = (classFareCounts[cls] || 0) + 1;
-      minFare = Math.min(minFare, Number(fare));
-      maxFare = Math.max(maxFare, Number(fare));
-    }
-  }
-
-  const byType = Object.entries(byTypeMap)
-    .map(([type, count]) => ({ type, count }))
-    .sort((a, b) => b.count - a.count);
-
-  const avgFareByClass = Object.entries(classFareSums)
-    .map(([classCode, sum]) => ({
-      classCode,
-      avgFare: Math.round(sum / classFareCounts[classCode]),
-      trains: classFareCounts[classCode],
-    }))
-    .sort((a, b) => a.avgFare - b.avgFare);
+  const totalTrains = countTrains();
+  const totalStations = countStations();
+  const totalUsers = db.prepare("SELECT COUNT(*) AS c FROM users").get().c;
+  const fareAgg = db.prepare("SELECT MIN(fare) AS minFare, MAX(fare) AS maxFare FROM train_classes").get();
+  const byType = db.prepare(`
+    SELECT type, COUNT(*) AS count FROM trains GROUP BY type ORDER BY count DESC LIMIT 8
+  `).all();
+  const avgFareByClass = db.prepare(`
+    SELECT class_code AS classCode, ROUND(AVG(fare)) AS avgFare, COUNT(*) AS trains
+    FROM train_classes
+    GROUP BY class_code
+    ORDER BY avgFare ASC
+  `).all();
 
   res.json({
     success: true,
     data: {
-      totalTrains: countTrains(),
-      totalStations: stations.length,
-      totalClasses: Object.keys(classFareSums).length,
-      totalUsers: users,
-      minFare: Number.isFinite(minFare) ? minFare : 0,
-      maxFare,
+      totalTrains,
+      totalStations,
+      totalClasses: avgFareByClass.length,
+      totalUsers,
+      minFare: fareAgg?.minFare || 0,
+      maxFare: fareAgg?.maxFare || 0,
       byType,
       avgFareByClass,
     },

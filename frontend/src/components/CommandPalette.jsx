@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Search, TrainFront, MapPin, Moon, Sun, Radio, BarChart3, Armchair } from "lucide-react";
 
 export default function CommandPalette({
@@ -6,28 +6,37 @@ export default function CommandPalette({
   onSelectTrainTrack, onSelectStation, onToggleTheme, onOpenTab, onOpenCoachGuide,
 }) {
   const [query, setQuery] = useState("");
+  const [matchedTrains, setMatchedTrains] = useState(trains.slice(0, 6));
+  const [matchedStations, setMatchedStations] = useState([]);
   const inputRef = useRef(null);
 
   useEffect(() => {
     inputRef.current?.focus();
-    const onKey = e => {
-      if (e.key === "Escape") onClose();
-    };
+    const onKey = e => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
 
-  const q = query.trim().toLowerCase();
-
-  const matchedTrains = useMemo(() => {
-    return trains
-      .filter(t => !q || t.number.includes(q) || t.name.toLowerCase().includes(q) || t.from.toLowerCase().includes(q) || t.to.toLowerCase().includes(q))
-      .slice(0, 6);
-  }, [trains, q]);
-
-  const matchedStations = useMemo(() => {
-    return stations.filter(s => q && s.toLowerCase().includes(q)).slice(0, 5);
-  }, [stations, q]);
+  useEffect(() => {
+    const q = query.trim();
+    if (!q) {
+      setMatchedTrains(trains.slice(0, 6));
+      setMatchedStations([]);
+      return;
+    }
+    const timer = setTimeout(async () => {
+      try {
+        const [tRes, sRes] = await Promise.all([
+          fetch(`/api/trains?q=${encodeURIComponent(q)}&limit=6`),
+          fetch(`/api/trains/meta/stations?q=${encodeURIComponent(q)}&limit=5`),
+        ]);
+        const [tData, sData] = await Promise.all([tRes.json(), sRes.json()]);
+        if (tRes.ok) setMatchedTrains(tData.data || []);
+        if (sRes.ok) setMatchedStations(sData.data || []);
+      } catch { /* ignore */ }
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [query, trains]);
 
   return (
     <div className="modal-backdrop" onClick={onClose}>
@@ -38,7 +47,7 @@ export default function CommandPalette({
             ref={inputRef}
             value={query}
             onChange={e => setQuery(e.target.value)}
-            placeholder="Jump to train number, name, or station... (Esc to close)"
+            placeholder="Search all 5,200+ trains or 8,900+ stations..."
           />
           <kbd>ESC</kbd>
         </div>

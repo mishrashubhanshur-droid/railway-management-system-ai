@@ -5,8 +5,8 @@ import {
   deleteTrainRecord,
   findConnectingRoutes,
   findTrain,
-  getAllStationsFromDb,
-  searchTrainsBySegment,
+  searchStations,
+  searchTrainsPaged,
   updateTrainRecord,
 } from "../services/trainRepository.js";
 import { enrichTrain, isValidDate } from "../services/availabilityService.js";
@@ -17,17 +17,13 @@ const router = Router();
 
 function computeScheduleProgress(train, dateStr) {
   const stops = train.stops || [];
-  if (!stops.length) {
-    return { phase: "UNKNOWN", progressPercent: 0, currentStation: train.from, nextStation: train.to, stops: [] };
-  }
+  if (!stops.length) return { phase: "UNKNOWN", progressPercent: 0, currentStation: train.from, nextStation: train.to, stops: [] };
 
   const now = new Date();
   const todayStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-
   const toMinutes = (hhmm, day = 1) => {
     const [h, m] = String(hhmm || "00:00").split(":").map(Number);
-    if (Number.isNaN(h) || Number.isNaN(m)) return null;
-    return (Number(day || 1) - 1) * 1440 + h * 60 + m;
+    return Number.isNaN(h) || Number.isNaN(m) ? null : (Number(day || 1) - 1) * 1440 + h * 60 + m;
   };
 
   const firstStop = stops[0];
@@ -37,17 +33,12 @@ function computeScheduleProgress(train, dateStr) {
   const totalDur = Math.max(1, endMin - startMin);
   const totalKm = lastStop.distanceKm || 0;
 
-  let phase = "SCHEDULED";
-  let progressRatio = 0;
-  let currentIdx = 0;
-
-  if (dateStr < todayStr) {
-    phase = "COMPLETED"; progressRatio = 1; currentIdx = stops.length - 1;
-  } else if (dateStr > todayStr) {
-    phase = "SCHEDULED"; progressRatio = 0; currentIdx = 0;
-  } else {
+  let phase = "SCHEDULED", progressRatio = 0, currentIdx = 0;
+  if (dateStr < todayStr) { phase = "COMPLETED"; progressRatio = 1; currentIdx = stops.length - 1; }
+  else if (dateStr > todayStr) { phase = "SCHEDULED"; progressRatio = 0; currentIdx = 0; }
+  else {
     const nowMin = now.getHours() * 60 + now.getMinutes();
-    if (nowMin < startMin) { phase = "SCHEDULED"; progressRatio = 0; currentIdx = 0; }
+    if (nowMin < startMin) { phase = "SCHEDULED"; }
     else if (nowMin >= endMin) { phase = "COMPLETED"; progressRatio = 1; currentIdx = stops.length - 1; }
     else {
       phase = "IN_TRANSIT";
@@ -60,32 +51,30 @@ function computeScheduleProgress(train, dateStr) {
   }
 
   const nextIdx = Math.min(stops.length - 1, currentIdx + 1);
-  const enrichedStops = stops.map((s, idx) => ({
-    ...s,
-    state: phase === "COMPLETED" ? "passed" : phase === "SCHEDULED" ? "upcoming" : idx < currentIdx ? "passed" : idx === currentIdx ? "current" : "upcoming",
-  }));
-
-  const statusText = phase === "COMPLETED"
-    ? "Scheduled Arrival Completed"
-    : phase === "SCHEDULED"
-      ? `Scheduled Departure at ${train.departure}`
-      : `En Route (per timetable) · Near ${stops[currentIdx].station}`;
-
   return {
-    phase, statusText, progressPercent: Math.round(progressRatio * 100),
-    coveredKm: Math.round(totalKm * progressRatio), totalKm,
-    currentStation: stops[currentIdx].station, nextStation: stops[nextIdx].station,
+    phase,
+    statusText: phase === "COMPLETED" ? "Scheduled Arrival Completed" : phase === "SCHEDULED" ? `Scheduled Departure at ${train.departure}` : `En Route · Near ${stops[currentIdx].station}`,
+    progressPercent: Math.round(progressRatio * 100),
+    coveredKm: Math.round(totalKm * progressRatio),
+    totalKm,
+    currentStation: stops[currentIdx].station,
+    nextStation: stops[nextIdx].station,
     nextPlatform: stops[nextIdx].platform,
     checkedAt: now.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" }),
-    stops: enrichedStops,
+    stops: stops.map((s, idx) => ({
+      ...s,
+      state: phase === "COMPLETED" ? "passed" : phase === "SCHEDULED" ? "upcoming" : idx < currentIdx ? "passed" : idx === currentIdx ? "current" : "upcoming",
+    })),
   };
 }
 
-router.get("/meta/stations", (_req, res) => {
-  res.json({ success: true, data: getAllStationsFromDb(), classes: CLASS_META });
+router.get("/meta/stations", (req, res) => {
+  const q = String(req.query.q || "").trim();
+  const limit = Number(req.query.limit || 25);
+  const rows = searchStations(q, limit);
+  res.json({ success: true, count: rows.length, data: rows.map(r => r.name), items: rows, classes: CLASS_META });
 });
 
-// 1-stop connecting routes between stations with no direct train
 router.get("/connect", (req, res) => {
   const from = String(req.query.from || "").trim();
   const to = String(req.query.to || "").trim();
@@ -97,30 +86,28 @@ router.get("/connect", (req, res) => {
 router.get("/", (req, res) => {
   const from = String(req.query.from || "").trim();
   const to = String(req.query.to || "").trim();
-  const query = String(req.query.q || "").trim().toLowerCase();
+  const query = String(req.query.q || "").trim();
   const classFilter = String(req.query.class || "").trim().toUpperCase();
   const sort = String(req.query.sort || "departure").trim().toLowerCase();
   const date = String(req.query.date || "").trim();
+  const limit = Math.max(1, Math.min(100, Number(req.query.limit || 30)));
+  const offset = Math.max(0, Number(req.query.offset || 0));
 
   if (date && !isValidDate(date)) {
     return res.status(400).json({ success: false, message: "Please provide a valid journey date (YYYY-MM-DD)." });
   }
 
-  let results = searchTrainsBySegment(from, to, classFilter);
-  if (query) {
-    results = results.filter(t => t.name.toLowerCase().includes(query) || t.number.includes(query));
-  }
-
-  if (sort === "fare") results.sort((a, b) => a.fare - b.fare);
-  else if (sort === "duration") results.sort((a, b) => (a.durationMinutes || 0) - (b.durationMinutes || 0));
-  else results.sort((a, b) => a.departure.localeCompare(b.departure));
-
-  const enriched = results.map(t => enrichTrain(t, date));
-  const connecting = enriched.length === 0 && from && to ? findConnectingRoutes(from, to) : [];
+  const { total, items } = searchTrainsPaged({ from, to, query, classFilter, sort, limit, offset });
+  const enriched = items.map(t => enrichTrain(t, date));
+  const connecting = total === 0 && from && to ? findConnectingRoutes(from, to) : [];
 
   res.json({
     success: true,
+    total,
     count: enriched.length,
+    offset,
+    limit,
+    hasMore: offset + enriched.length < total,
     data: enriched,
     connecting,
   });
@@ -128,12 +115,10 @@ router.get("/", (req, res) => {
 
 router.get("/:id/status", async (req, res) => {
   const train = findTrain(req.params.id);
-  if (!train) return res.status(404).json({ success: false, message: "Train not found in database." });
+  if (!train) return res.status(404).json({ success: false, message: "Train not found." });
 
   const date = String(req.query.date || new Date().toISOString().slice(0, 10)).trim();
-  if (!isValidDate(date)) {
-    return res.status(400).json({ success: false, message: "Please provide a valid date (YYYY-MM-DD)." });
-  }
+  if (!isValidDate(date)) return res.status(400).json({ success: false, message: "Please provide a valid date (YYYY-MM-DD)." });
 
   const apiCfg = getRailwayApiConfig();
   if (apiCfg.configured) {
@@ -147,19 +132,18 @@ router.get("/:id/status", async (req, res) => {
           data: { trainId: train.id, trainNumber: train.number, trainName: train.name, date, liveData: live.data, stops: train.stops || [], coaches: train.coaches || [] },
         });
       }
-    } catch { /* fall through to inbuilt timetable */ }
+    } catch { /* fall through */ }
   }
 
-  const schedule = computeScheduleProgress(train, date);
   res.json({
     success: true, source: "RailMitra Inbuilt Timetable API", mode: "inbuilt",
-    data: { trainId: train.id, trainNumber: train.number, trainName: train.name, date, coaches: train.coaches || [], ...schedule },
+    data: { trainId: train.id, trainNumber: train.number, trainName: train.name, date, coaches: train.coaches || [], ...computeScheduleProgress(train, date) },
   });
 });
 
 router.get("/:id", (req, res) => {
   const train = findTrain(req.params.id);
-  if (!train) return res.status(404).json({ success: false, message: "Train not found in database." });
+  if (!train) return res.status(404).json({ success: false, message: "Train not found." });
   const date = String(req.query.date || "").trim();
   res.json({ success: true, data: enrichTrain(train, isValidDate(date) ? date : "") });
 });

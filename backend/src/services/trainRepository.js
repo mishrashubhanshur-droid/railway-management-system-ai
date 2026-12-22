@@ -24,15 +24,23 @@ export function computeDurationMinutes(dep, arr) {
   return diff;
 }
 
+const stmtCoords = db.prepare("SELECT lat, lng FROM stations WHERE code = ?");
+function resolveCoords(code) {
+  const c = String(code || "").toUpperCase();
+  const row = stmtCoords.get(c);
+  if (row && Number.isFinite(row.lat) && Number.isFinite(row.lng)) {
+    return [row.lat, row.lng];
+  }
+  return getStationCoords(c);
+}
+
+const stmtClasses = db.prepare("SELECT class_code, fare, capacity FROM train_classes WHERE train_id = ? ORDER BY fare ASC");
+const stmtStops = db.prepare("SELECT station, code, arrival, departure, halt, distance_km, day, platform FROM train_stops WHERE train_id = ? ORDER BY stop_order ASC");
+
 function hydrateTrain(row) {
   if (!row) return null;
-  const classRows = db.prepare(
-    "SELECT class_code, fare, capacity FROM train_classes WHERE train_id = ? ORDER BY fare ASC"
-  ).all(row.id);
-
-  const stopRows = db.prepare(
-    "SELECT station, code, arrival, departure, halt, distance_km, day, platform FROM train_stops WHERE train_id = ? ORDER BY stop_order ASC"
-  ).all(row.id);
+  const classRows = stmtClasses.all(row.id);
+  const stopRows = stmtStops.all(row.id);
 
   const classes = classRows.map(c => c.class_code);
   const classFares = {};
@@ -61,10 +69,13 @@ function hydrateTrain(row) {
     type: row.type,
     from: row.from_station,
     to: row.to_station,
+    fromCode: row.from_code || stopRows[0]?.code || "",
+    toCode: row.to_code || stopRows[stopRows.length - 1]?.code || "",
     departure: row.departure,
     arrival: row.arrival,
     duration: row.duration,
     durationMinutes: row.duration_minutes,
+    distanceKm: row.distance_km || stopRows[stopRows.length - 1]?.distance_km || 0,
     days: row.days,
     runDays,
     classes,
@@ -82,13 +93,14 @@ function hydrateTrain(row) {
       distanceKm: s.distance_km,
       day: s.day,
       platform: s.platform,
-      coords: getStationCoords(s.code),
+      coords: resolveCoords(s.code),
     })),
   };
 }
 
-export function listTrains() {
-  return db.prepare("SELECT * FROM trains ORDER BY departure ASC, number ASC").all().map(hydrateTrain);
+export function listTrains(limit = 50, offset = 0) {
+  const rows = db.prepare("SELECT * FROM trains ORDER BY departure ASC, number ASC LIMIT ? OFFSET ?").all(limit, offset);
+  return rows.map(hydrateTrain);
 }
 
 export function findTrain(idOrNumber) {
@@ -97,15 +109,36 @@ export function findTrain(idOrNumber) {
   return hydrateTrain(row);
 }
 
-export function getAllStationsFromDb() {
+export function countTrains() {
+  return db.prepare("SELECT COUNT(*) AS c FROM trains").get().c;
+}
+
+export function countStations() {
+  return db.prepare("SELECT COUNT(*) AS c FROM stations").get().c;
+}
+
+export function searchStations(q = "", limit = 25) {
+  const term = String(q || "").trim();
+  const lim = Math.max(1, Math.min(100, Number(limit) || 25));
+  if (!term) {
+    return db.prepare("SELECT code, name, lat, lng, state, zone FROM stations ORDER BY name ASC LIMIT ?").all(lim);
+  }
+  const exact = term.toUpperCase();
+  const starts = `${term}%`;
+  const contains = `%${term}%`;
   return db.prepare(`
-    SELECT from_station AS station FROM trains
-    UNION
-    SELECT to_station AS station FROM trains
-    UNION
-    SELECT station FROM train_stops
-    ORDER BY station ASC
-  `).all().map(r => r.station);
+    SELECT code, name, lat, lng, state, zone
+    FROM stations
+    WHERE UPPER(code) = ? OR code LIKE ? OR name LIKE ?
+    ORDER BY
+      CASE WHEN UPPER(code) = ? THEN 0 WHEN name LIKE ? THEN 1 ELSE 2 END,
+      name ASC
+    LIMIT ?
+  `).all(exact, starts, contains, exact, starts, lim);
+}
+
+export function getAllStationsFromDb() {
+  return searchStations("", 50).map(s => s.name);
 }
 
 function stationMatches(stop, query) {
@@ -126,144 +159,185 @@ function scaleFareForSegment(fullFare, cls, ratio) {
   return Math.max(minFloor, Math.min(fullFare, raw));
 }
 
-// Match trains that visit `from` before `to` (supports intermediate stops + proportional approx. fares!)
-export function searchTrainsBySegment(fromQuery, toQuery, classFilter = "") {
-  const from = String(fromQuery || "").trim();
-  const to = String(toQuery || "").trim();
-  const all = listTrains();
+function applySegmentSlice(train, fromIdx, toIdx) {
+  const stops = train.stops;
+  const originStop = stops[fromIdx];
+  const destStop = stops[toIdx];
+  const isSegment = fromIdx > 0 || toIdx < stops.length - 1;
+  const totalKm = Math.max(1, stops[stops.length - 1].distanceKm || train.distanceKm || 1);
+  const segKm = Math.max(1, destStop.distanceKm - originStop.distanceKm);
+  const ratio = isSegment ? segKm / totalKm : 1;
 
-  const matches = [];
-  for (const train of all) {
-    if (classFilter && classFilter !== "ALL" && !train.classes.includes(classFilter)) continue;
+  const segDepMin = toMinutes(originStop.departure === "End" ? originStop.arrival : originStop.departure, originStop.day);
+  const segArrMin = toMinutes(destStop.arrival === "Start" ? destStop.departure : destStop.arrival, destStop.day);
+  const segDurationMin = segDepMin !== null && segArrMin !== null && segArrMin > segDepMin
+    ? segArrMin - segDepMin
+    : train.durationMinutes;
 
-    const stops = train.stops || [];
-    if (!from && !to) {
-      matches.push({ ...train, isSegment: false });
-      continue;
-    }
-
-    if (from && !to) {
-      const idx = stops.findIndex(s => stationMatches(s, from));
-      if (idx >= 0 && idx < stops.length - 1) matches.push({ ...train, isSegment: idx > 0 });
-      continue;
-    }
-
-    if (!from && to) {
-      const idx = stops.findIndex(s => stationMatches(s, to));
-      if (idx > 0) matches.push({ ...train, isSegment: idx < stops.length - 1 });
-      continue;
-    }
-
-    // Both `from` and `to` given — match ordered stops!
-    const fromIdx = stops.findIndex(s => stationMatches(s, from));
-    if (fromIdx < 0) continue;
-    const toIdx = stops.findIndex((s, i) => i > fromIdx && stationMatches(s, to));
-    if (toIdx < 0) continue;
-
-    const originStop = stops[fromIdx];
-    const destStop = stops[toIdx];
-    const isSegment = fromIdx > 0 || toIdx < stops.length - 1;
-    const totalKm = Math.max(1, stops[stops.length - 1].distanceKm || 1);
-    const segKm = Math.max(1, destStop.distanceKm - originStop.distanceKm);
-    const ratio = isSegment ? segKm / totalKm : 1;
-
-    const segDepMin = toMinutes(originStop.departure === "End" ? originStop.arrival : originStop.departure, originStop.day);
-    const segArrMin = toMinutes(destStop.arrival === "Start" ? destStop.departure : destStop.arrival, destStop.day);
-    const segDurationMin = segDepMin !== null && segArrMin !== null && segArrMin > segDepMin
-      ? segArrMin - segDepMin
-      : train.durationMinutes;
-
-    const scaledClassFares = {};
-    for (const cls of train.classes) {
-      scaledClassFares[cls] = scaleFareForSegment(train.classFares[cls], cls, ratio);
-    }
-
-    matches.push({
-      ...train,
-      originFull: train.from,
-      destFull: train.to,
-      from: originStop.station,
-      to: destStop.station,
-      departure: originStop.departure === "End" ? originStop.arrival : originStop.departure,
-      arrival: destStop.arrival === "Start" ? destStop.departure : destStop.arrival,
-      durationMinutes: segDurationMin,
-      duration: formatDuration(segDurationMin),
-      segmentDistanceKm: segKm,
-      segmentStopsCount: toIdx - fromIdx + 1,
-      classFares: scaledClassFares,
-      fare: Math.min(...Object.values(scaledClassFares)),
-      isSegment,
-    });
+  const scaledClassFares = {};
+  for (const cls of train.classes) {
+    scaledClassFares[cls] = scaleFareForSegment(train.classFares[cls], cls, ratio);
   }
 
-  return matches;
+  return {
+    ...train,
+    originFull: train.from,
+    destFull: train.to,
+    from: originStop.station,
+    to: destStop.station,
+    departure: originStop.departure === "End" ? originStop.arrival : originStop.departure,
+    arrival: destStop.arrival === "Start" ? destStop.departure : destStop.arrival,
+    durationMinutes: segDurationMin,
+    duration: formatDuration(segDurationMin),
+    segmentDistanceKm: segKm,
+    segmentStopsCount: toIdx - fromIdx + 1,
+    classFares: scaledClassFares,
+    fare: Math.min(...Object.values(scaledClassFares)),
+    isSegment,
+  };
 }
 
-// 1-stop connecting routes via a shared intermediate hub station
+// Fast SQL-indexed paginated search across ALL 5,208 trains (plus intermediate stop matching!)
+export function searchTrainsPaged({ from = "", to = "", query = "", classFilter = "", sort = "departure", limit = 30, offset = 0 }) {
+  const f = String(from || "").trim();
+  const t = String(to || "").trim();
+  const q = String(query || "").trim();
+  const cls = String(classFilter || "").trim().toUpperCase();
+  const lim = Math.max(1, Math.min(100, Number(limit) || 30));
+  const off = Math.max(0, Number(offset) || 0);
+
+  const orderCol = sort === "fare" ? "t.base_fare ASC" : sort === "duration" ? "t.duration_minutes ASC" : "t.departure ASC, t.number ASC";
+
+  // Case A: No from/to filter (browse all 5,208 or search by train name/number/class)
+  if (!f && !t) {
+    const where = [];
+    const params = [];
+    if (q) {
+      where.push("(t.number LIKE ? OR t.name LIKE ? OR t.from_station LIKE ? OR t.to_station LIKE ?)");
+      const like = `%${q}%`;
+      params.push(like, like, like, like);
+    }
+    if (cls && cls !== "ALL") {
+      where.push("EXISTS (SELECT 1 FROM train_classes tc WHERE tc.train_id = t.id AND tc.class_code = ?)");
+      params.push(cls);
+    }
+    const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
+    const total = db.prepare(`SELECT COUNT(*) AS c FROM trains t ${whereSql}`).get(...params).c;
+    const rows = db.prepare(`SELECT t.* FROM trains t ${whereSql} ORDER BY ${orderCol} LIMIT ? OFFSET ?`).all(...params, lim, off);
+    return { total, items: rows.map(hydrateTrain) };
+  }
+
+  // Case B: Station search — find candidate train IDs via indexed `train_stops` SQL!
+  const candidateIds = new Set();
+  if (f && t) {
+    const fUpper = f.toUpperCase();
+    const tUpper = t.toUpperCase();
+    const rows = db.prepare(`
+      SELECT DISTINCT s1.train_id
+      FROM train_stops s1
+      JOIN train_stops s2 ON s1.train_id = s2.train_id AND s2.stop_order > s1.stop_order
+      WHERE (UPPER(s1.code) = ? OR LOWER(s1.station) LIKE ?)
+        AND (UPPER(s2.code) = ? OR LOWER(s2.station) LIKE ?)
+    `).all(fUpper, `%${f.toLowerCase()}%`, tUpper, `%${t.toLowerCase()}%`);
+    for (const r of rows) candidateIds.add(r.train_id);
+  } else {
+    const term = f || t;
+    const rows = db.prepare(`
+      SELECT DISTINCT train_id FROM train_stops
+      WHERE UPPER(code) = ? OR LOWER(station) LIKE ?
+    `).all(term.toUpperCase(), `%${term.toLowerCase()}%`);
+    for (const r of rows) candidateIds.add(r.train_id);
+  }
+
+  let matched = [];
+  for (const id of candidateIds) {
+    const train = findTrain(id);
+    if (!train) continue;
+    if (cls && cls !== "ALL" && !train.classes.includes(cls)) continue;
+    if (q && !train.number.includes(q) && !train.name.toLowerCase().includes(q.toLowerCase())) continue;
+
+    if (f && t) {
+      const fromIdx = train.stops.findIndex(s => stationMatches(s, f));
+      if (fromIdx < 0) continue;
+      const toIdx = train.stops.findIndex((s, i) => i > fromIdx && stationMatches(s, t));
+      if (toIdx < 0) continue;
+      matched.push(applySegmentSlice(train, fromIdx, toIdx));
+    } else if (f) {
+      const fromIdx = train.stops.findIndex(s => stationMatches(s, f));
+      if (fromIdx >= 0 && fromIdx < train.stops.length - 1) matched.push({ ...train, isSegment: fromIdx > 0 });
+    } else {
+      const toIdx = train.stops.findIndex(s => stationMatches(s, t));
+      if (toIdx > 0) matched.push({ ...train, isSegment: toIdx < train.stops.length - 1 });
+    }
+  }
+
+  if (sort === "fare") matched.sort((a, b) => a.fare - b.fare);
+  else if (sort === "duration") matched.sort((a, b) => (a.durationMinutes || 0) - (b.durationMinutes || 0));
+  else matched.sort((a, b) => a.departure.localeCompare(b.departure));
+
+  return { total: matched.length, items: matched.slice(off, off + lim) };
+}
+
+// Fast SQL 1-stop connecting route finder across all 5,208 trains!
 export function findConnectingRoutes(fromQuery, toQuery) {
   const from = String(fromQuery || "").trim();
   const to = String(toQuery || "").trim();
   if (!from || !to) return [];
 
-  const all = listTrains();
-  const fromTrains = [];
-  const toTrains = [];
+  const fromRows = db.prepare(`
+    SELECT DISTINCT s1.train_id, s1.station AS orig_name, s1.code AS orig_code, s1.departure AS orig_dep, s1.distance_km AS orig_km,
+           s2.station AS hub_name, s2.code AS hub_code, s2.arrival AS hub_arr, s2.distance_km AS hub_km,
+           t.number, t.name, t.base_fare, t.distance_km AS total_km
+    FROM train_stops s1
+    JOIN train_stops s2 ON s1.train_id = s2.train_id AND s2.stop_order > s1.stop_order
+    JOIN trains t ON t.id = s1.train_id
+    WHERE (UPPER(s1.code) = ? OR LOWER(s1.station) LIKE ?)
+    LIMIT 200
+  `).all(from.toUpperCase(), `${from.toLowerCase()}%`);
 
-  for (const t of all) {
-    const fIdx = t.stops.findIndex(s => stationMatches(s, from));
-    if (fIdx >= 0 && fIdx < t.stops.length - 1) fromTrains.push({ train: t, fromIdx: fIdx });
-    const tIdx = t.stops.findIndex(s => stationMatches(s, to));
-    if (tIdx > 0) toTrains.push({ train: t, toIdx: tIdx });
+  if (!fromRows.length) return [];
+
+  const toRows = db.prepare(`
+    SELECT DISTINCT s1.train_id, s1.station AS hub_name, s1.code AS hub_code, s1.departure AS hub_dep, s1.distance_km AS hub_km,
+           s2.station AS dest_name, s2.code AS dest_code, s2.arrival AS dest_arr, s2.distance_km AS dest_km,
+           t.number, t.name, t.base_fare, t.distance_km AS total_km
+    FROM train_stops s1
+    JOIN train_stops s2 ON s1.train_id = s2.train_id AND s2.stop_order > s1.stop_order
+    JOIN trains t ON t.id = s1.train_id
+    WHERE (UPPER(s2.code) = ? OR LOWER(s2.station) LIKE ?)
+    LIMIT 200
+  `).all(to.toUpperCase(), `${to.toLowerCase()}%`);
+
+  const toByHub = new Map();
+  for (const r of toRows) {
+    if (!toByHub.has(r.hub_code)) toByHub.set(r.hub_code, []);
+    toByHub.get(r.hub_code).push(r);
   }
 
-  const seenKeys = new Set();
+  const seen = new Set();
   const results = [];
+  for (const l1 of fromRows) {
+    const matches = toByHub.get(l1.hub_code);
+    if (!matches) continue;
+    for (const l2 of matches) {
+      if (l1.train_id === l2.train_id) continue;
+      const key = `${l1.number}-${l1.hub_code}-${l2.number}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
 
-  for (const leg1 of fromTrains) {
-    for (let h1 = leg1.fromIdx + 1; h1 < leg1.train.stops.length; h1 += 1) {
-      const hub = leg1.train.stops[h1];
-      for (const leg2 of toTrains) {
-        if (leg1.train.id === leg2.train.id) continue;
-        const h2 = leg2.train.stops.findIndex((s, i) => i < leg2.toIdx && s.code === hub.code);
-        if (h2 < 0) continue;
+      const seg1Km = Math.max(10, l1.hub_km - l1.orig_km);
+      const seg2Km = Math.max(10, l2.dest_km - l2.hub_km);
+      const fare1 = Math.max(50, Math.round((l1.base_fare * (seg1Km / Math.max(1, l1.total_km))) / 5) * 5);
+      const fare2 = Math.max(50, Math.round((l2.base_fare * (seg2Km / Math.max(1, l2.total_km))) / 5) * 5);
 
-        const key = `${leg1.train.number}-${hub.code}-${leg2.train.number}`;
-        if (seenKeys.has(key)) continue;
-        seenKeys.add(key);
-
-        const seg1Km = hub.distanceKm - leg1.train.stops[leg1.fromIdx].distanceKm;
-        const seg2Km = leg2.train.stops[leg2.toIdx].distanceKm - leg2.train.stops[h2].distanceKm;
-        const leg1TotalKm = Math.max(1, leg1.train.stops[leg1.train.stops.length - 1].distanceKm);
-        const leg2TotalKm = Math.max(1, leg2.train.stops[leg2.train.stops.length - 1].distanceKm);
-
-        const leg1MinFare = Math.min(...leg1.train.classes.map(c => scaleFareForSegment(leg1.train.classFares[c], c, seg1Km / leg1TotalKm)));
-        const leg2MinFare = Math.min(...leg2.train.classes.map(c => scaleFareForSegment(leg2.train.classFares[c], c, seg2Km / leg2TotalKm)));
-
-        results.push({
-          viaStation: hub.station,
-          viaCode: hub.code,
-          totalDistanceKm: seg1Km + seg2Km,
-          combinedMinFare: leg1MinFare + leg2MinFare,
-          leg1: {
-            number: leg1.train.number,
-            name: leg1.train.name,
-            from: leg1.train.stops[leg1.fromIdx].station,
-            to: hub.station,
-            departure: leg1.train.stops[leg1.fromIdx].departure,
-            arrival: hub.arrival === "Start" ? hub.departure : hub.arrival,
-            minFare: leg1MinFare,
-          },
-          leg2: {
-            number: leg2.train.number,
-            name: leg2.train.name,
-            from: hub.station,
-            to: leg2.train.stops[leg2.toIdx].station,
-            departure: leg2.train.stops[h2].departure === "End" ? leg2.train.stops[h2].arrival : leg2.train.stops[h2].departure,
-            arrival: leg2.train.stops[leg2.toIdx].arrival,
-            minFare: leg2MinFare,
-          },
-        });
-      }
+      results.push({
+        viaStation: l1.hub_name,
+        viaCode: l1.hub_code,
+        totalDistanceKm: seg1Km + seg2Km,
+        combinedMinFare: fare1 + fare2,
+        leg1: { number: l1.number, name: l1.name, from: l1.orig_name, to: l1.hub_name, departure: l1.orig_dep, arrival: l1.hub_arr, minFare: fare1 },
+        leg2: { number: l2.number, name: l2.name, from: l2.hub_name, to: l2.dest_name, departure: l2.hub_dep, arrival: l2.dest_arr, minFare: fare2 },
+      });
     }
   }
 
@@ -283,11 +357,9 @@ export function createTrainRecord(input) {
   const days = String(input.days || "Daily").trim();
   const pantry = input.pantry ? 1 : 0;
   const runDays = Array.isArray(input.runDays) && input.runDays.length
-    ? input.runDays
-    : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
+    ? input.runDays : ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
   const coaches = Array.isArray(input.coaches) && input.coaches.length
-    ? input.coaches
-    : ["ENG", "SLR", "GEN", "S1", "S2", "S3", "B1", "B2", "A1", "SLR"];
+    ? input.coaches : ["ENG", "SLR", "GEN", "S1", "S2", "S3", "B1", "B2", "A1", "SLR"];
 
   const classEntries = Array.isArray(input.classes) ? input.classes : [];
   if (!/^\d{4,6}$/.test(number)) throw new Error("Train number must be 4–6 digits.");
@@ -298,58 +370,35 @@ export function createTrainRecord(input) {
   if (!classEntries.length) throw new Error("Add at least one travel class with fare.");
 
   const parsedId = Number(number);
-  const durationMinutes = Number(input.durationMinutes) > 0
-    ? Number(input.durationMinutes)
-    : computeDurationMinutes(departure, arrival);
+  const durationMinutes = Number(input.durationMinutes) > 0 ? Number(input.durationMinutes) : computeDurationMinutes(departure, arrival);
   const duration = String(input.duration || formatDuration(durationMinutes));
   const baseFare = Math.min(...classEntries.map(c => Number(c.fare)));
+  const distKm = Math.max(100, Math.round(durationMinutes * 0.9));
 
   const tx = db.transaction(() => {
     db.prepare(`
       INSERT INTO trains (
-        id, number, name, type, from_station, to_station,
-        departure, arrival, duration, duration_minutes, days,
+        id, number, name, type, from_station, to_station, from_code, to_code,
+        departure, arrival, duration, duration_minutes, distance_km, days,
         run_days_json, base_fare, pantry, coaches_json
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(
       parsedId, number, name, type, from, to,
-      departure, arrival, duration, durationMinutes, days,
+      from.slice(0, 4).toUpperCase(), to.slice(0, 4).toUpperCase(),
+      departure, arrival, duration, durationMinutes, distKm, days,
       JSON.stringify(runDays), baseFare, pantry, JSON.stringify(coaches)
     );
-
-    const insertClass = db.prepare(
-      "INSERT INTO train_classes (train_id, class_code, fare, capacity) VALUES (?, ?, ?, ?)"
-    );
+    const insertClass = db.prepare("INSERT INTO train_classes (train_id, class_code, fare, capacity) VALUES (?, ?, ?, ?)");
     for (const c of classEntries) {
-      const code = String(c.classCode || "").trim().toUpperCase();
-      const fare = Number(c.fare);
-      const capacity = Number(c.capacity || 64);
-      if (!code || fare < 0) throw new Error(`Invalid fare for ${code || "class"}.`);
-      insertClass.run(parsedId, code, Math.round(fare), capacity);
+      insertClass.run(parsedId, String(c.classCode).toUpperCase(), Math.round(Number(c.fare)), Number(c.capacity || 64));
     }
-
-    const stops = Array.isArray(input.stops) && input.stops.length >= 2
-      ? input.stops
-      : [
-          { station: from, code: from.slice(0, 4).toUpperCase(), arrival: "Start", departure, halt: "—", distanceKm: 0, day: 1, platform: 1 },
-          { station: to, code: to.slice(0, 4).toUpperCase(), arrival, departure: "End", halt: "—", distanceKm: Math.max(100, Math.round(durationMinutes * 0.9)), day: arrival < departure ? 2 : 1, platform: 1 },
-        ];
-
     const insertStop = db.prepare(`
-      INSERT INTO train_stops (
-        train_id, stop_order, station, code, arrival, departure,
-        halt, distance_km, day, platform
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      INSERT INTO train_stops (train_id, stop_order, station, code, arrival, departure, halt, distance_km, day, platform)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
     `);
-    stops.forEach((s, idx) => {
-      insertStop.run(
-        parsedId, idx + 1, String(s.station || "").trim(), String(s.code || "").trim().toUpperCase() || "STN",
-        String(s.arrival || "—"), String(s.departure || "—"), String(s.halt || "—"),
-        Number(s.distanceKm || 0), Number(s.day || 1), Number(s.platform || 1)
-      );
-    });
+    insertStop.run(parsedId, 1, from, from.slice(0, 4).toUpperCase(), "Start", departure, "—", 0, 1, 1);
+    insertStop.run(parsedId, 2, to, to.slice(0, 4).toUpperCase(), arrival, "End", "—", distKm, arrival < departure ? 2 : 1, 1);
   });
-
   tx();
   return findTrain(parsedId);
 }
@@ -357,44 +406,32 @@ export function createTrainRecord(input) {
 export function updateTrainRecord(idOrNumber, input) {
   const existing = findTrain(idOrNumber);
   if (!existing) return null;
-
   const name = input.name !== undefined ? String(input.name).trim() : existing.name;
   const type = input.type !== undefined ? String(input.type).trim() : existing.type;
   const departure = input.departure !== undefined ? String(input.departure).trim() : existing.departure;
   const arrival = input.arrival !== undefined ? String(input.arrival).trim() : existing.arrival;
   const days = input.days !== undefined ? String(input.days).trim() : existing.days;
   const pantry = input.pantry !== undefined ? (input.pantry ? 1 : 0) : (existing.pantry ? 1 : 0);
-  const durationMinutes = Number(input.durationMinutes) > 0
-    ? Number(input.durationMinutes)
-    : computeDurationMinutes(departure, arrival);
+  const durationMinutes = Number(input.durationMinutes) > 0 ? Number(input.durationMinutes) : computeDurationMinutes(departure, arrival);
   const duration = input.duration ? String(input.duration) : formatDuration(durationMinutes);
 
   const tx = db.transaction(() => {
     db.prepare(`
-      UPDATE trains
-      SET name = ?, type = ?, departure = ?, arrival = ?, duration = ?,
-          duration_minutes = ?, days = ?, pantry = ?
-      WHERE id = ?
+      UPDATE trains SET name = ?, type = ?, departure = ?, arrival = ?, duration = ?, duration_minutes = ?, days = ?, pantry = ? WHERE id = ?
     `).run(name, type, departure, arrival, duration, durationMinutes, days, pantry, existing.id);
 
     if (Array.isArray(input.classes) && input.classes.length) {
       db.prepare("DELETE FROM train_classes WHERE train_id = ?").run(existing.id);
-      const insertClass = db.prepare(
-        "INSERT INTO train_classes (train_id, class_code, fare, capacity) VALUES (?, ?, ?, ?)"
-      );
+      const insertClass = db.prepare("INSERT INTO train_classes (train_id, class_code, fare, capacity) VALUES (?, ?, ?, ?)");
       let minFare = Infinity;
       for (const c of input.classes) {
-        const code = String(c.classCode || "").trim().toUpperCase();
         const fare = Math.round(Number(c.fare));
-        const capacity = Number(c.capacity || 64);
-        if (!code || fare < 0) throw new Error(`Invalid fare for ${code || "class"}.`);
         minFare = Math.min(minFare, fare);
-        insertClass.run(existing.id, code, fare, capacity);
+        insertClass.run(existing.id, String(c.classCode).toUpperCase(), fare, Number(c.capacity || 64));
       }
       db.prepare("UPDATE trains SET base_fare = ? WHERE id = ?").run(minFare, existing.id);
     }
   });
-
   tx();
   return findTrain(existing.id);
 }
@@ -404,8 +441,4 @@ export function deleteTrainRecord(idOrNumber) {
   if (!existing) return false;
   db.prepare("DELETE FROM trains WHERE id = ?").run(existing.id);
   return true;
-}
-
-export function countTrains() {
-  return db.prepare("SELECT COUNT(*) AS c FROM trains").get().c;
 }

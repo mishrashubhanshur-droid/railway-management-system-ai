@@ -31,6 +31,10 @@ export default function DashboardView({ refreshKey, user, token, onOpenAuth, onT
     slFare: "650", slCap: "72", acFare: "1550", acCap: "64", pantry: false,
   });
   const [editingTrain, setEditingTrain] = useState(null);
+  const [tableQ, setTableQ] = useState("");
+  const [tablePage, setTablePage] = useState(0);
+  const [tableTotal, setTableTotal] = useState(0);
+  const PAGE_SIZE = 20;
 
   async function handleSaveEdit(e) {
     e.preventDefault();
@@ -66,20 +70,32 @@ export default function DashboardView({ refreshKey, user, token, onOpenAuth, onT
     }
   }
 
+  async function loadTrainsTable(qVal = tableQ, page = tablePage) {
+    try {
+      const qs = new URLSearchParams({ limit: String(PAGE_SIZE), offset: String(page * PAGE_SIZE) });
+      if (qVal.trim()) qs.set("q", qVal.trim());
+      const r = await fetch(`/api/trains?${qs}`);
+      const d = await r.json();
+      if (r.ok) {
+        setTrains(d.data || []);
+        setTableTotal(d.total ?? d.count ?? 0);
+      }
+    } catch { /* ignore */ }
+  }
+
   async function loadAll() {
     setLoading(true);
     setError("");
     try {
-      const [sRes, sysRes, tRes] = await Promise.all([
+      const [sRes, sysRes] = await Promise.all([
         fetch("/api/stats"),
         fetch("/api/system/status"),
-        fetch("/api/trains"),
       ]);
-      const [sData, sysData, tData] = await Promise.all([sRes.json(), sysRes.json(), tRes.json()]);
+      const [sData, sysData] = await Promise.all([sRes.json(), sysRes.json()]);
       if (!sRes.ok) throw new Error(sData.message || "Could not load overview.");
       setStats(sData.data);
       if (sysRes.ok) setSysStatus(sysData.data);
-      if (tRes.ok) setTrains(tData.data || []);
+      await loadTrainsTable(tableQ, tablePage);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -256,17 +272,30 @@ export default function DashboardView({ refreshKey, user, token, onOpenAuth, onT
           </div>
 
           <div className="chart-card" style={{ marginBottom: 16 }}>
-            <div className="section-row-between" style={{ marginBottom: 14 }}>
-              <h3 style={{ margin: 0 }}>Train Management</h3>
-              {isAdmin ? (
-                <button className="primary-btn" onClick={() => setShowAddForm(v => !v)}>
-                  <Plus size={15} /> {showAddForm ? "Close Form" : "Add Train"}
-                </button>
-              ) : (
-                <button className="outline-btn" onClick={onOpenAuth}>
-                  <Lock size={14} /> {user ? "Admin role required" : "Sign In as Admin"}
-                </button>
-              )}
+            <div className="section-row-between" style={{ marginBottom: 14, flexWrap: "wrap", gap: 10 }}>
+              <h3 style={{ margin: 0 }}>Train Management ({tableTotal.toLocaleString("en-IN")})</h3>
+              <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                <input
+                  className="text-input"
+                  style={{ height: 36, width: 210 }}
+                  placeholder="Search train # or name..."
+                  value={tableQ}
+                  onChange={e => {
+                    setTableQ(e.target.value);
+                    setTablePage(0);
+                    loadTrainsTable(e.target.value, 0);
+                  }}
+                />
+                {isAdmin ? (
+                  <button className="primary-btn" onClick={() => setShowAddForm(v => !v)}>
+                    <Plus size={15} /> {showAddForm ? "Close Form" : "Add Train"}
+                  </button>
+                ) : (
+                  <button className="outline-btn" onClick={onOpenAuth}>
+                    <Lock size={14} /> {user ? "Admin role required" : "Sign In as Admin"}
+                  </button>
+                )}
+              </div>
             </div>
 
             {formMsg && <div className="notice" style={{ margin: "0 0 12px" }}>{formMsg}</div>}
@@ -360,6 +389,17 @@ export default function DashboardView({ refreshKey, user, token, onOpenAuth, onT
                 </tbody>
               </table>
             </div>
+            {tableTotal > PAGE_SIZE && (
+              <div className="section-row-between" style={{ marginTop: 12, marginBottom: 0 }}>
+                <small className="subtle-note" style={{ margin: 0 }}>
+                  Showing {tablePage * PAGE_SIZE + 1}–{Math.min((tablePage + 1) * PAGE_SIZE, tableTotal)} of {tableTotal.toLocaleString("en-IN")}
+                </small>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button type="button" className="outline-btn" disabled={tablePage === 0} onClick={() => { const p = tablePage - 1; setTablePage(p); loadTrainsTable(tableQ, p); }}>Prev</button>
+                  <button type="button" className="outline-btn" disabled={(tablePage + 1) * PAGE_SIZE >= tableTotal} onClick={() => { const p = tablePage + 1; setTablePage(p); loadTrainsTable(tableQ, p); }}>Next</button>
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="chart-card">

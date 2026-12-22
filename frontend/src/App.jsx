@@ -67,6 +67,11 @@ export default function App() {
   const [classFilter, setClassFilter] = useState("ALL");
   const [sortBy, setSortBy] = useState("departure");
   const [stations, setStations] = useState([]);
+  const [totalStationsCount, setTotalStationsCount] = useState(8989);
+  const [totalTrainsCount, setTotalTrainsCount] = useState(5208);
+  const [totalMatched, setTotalMatched] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [nameQuery, setNameQuery] = useState("");
   const [allTrains, setAllTrains] = useState([]);
   const [trains, setTrains] = useState([]);
   const [connecting, setConnecting] = useState([]);
@@ -155,14 +160,28 @@ export default function App() {
 
   async function loadMetaAndAllTrains() {
     try {
-      const [sRes, tRes] = await Promise.all([
-        fetch(`${API}/trains/meta/stations`),
-        fetch(`${API}/trains?date=${encodeURIComponent(date)}`),
+      const [sysRes, sRes, tRes] = await Promise.all([
+        fetch(`${API}/system/status`),
+        fetch(`${API}/trains/meta/stations?limit=30`),
+        fetch(`${API}/trains?date=${encodeURIComponent(date)}&limit=30`),
       ]);
-      const [sData, tData] = await Promise.all([sRes.json(), tRes.json()]);
+      const [sysData, sData, tData] = await Promise.all([sysRes.json(), sRes.json(), tRes.json()]);
+      if (sysRes.ok && sysData.data?.database) {
+        setTotalTrainsCount(sysData.data.database.trains || 5208);
+        setTotalStationsCount(sysData.data.database.stations || 8989);
+      }
       if (sRes.ok) setStations(sData.data || []);
       if (tRes.ok) setAllTrains(tData.data || []);
     } catch { /* handled in search */ }
+  }
+
+  async function fetchStationSuggestions(term) {
+    if (!term || term.trim().length < 2) return;
+    try {
+      const r = await fetch(`${API}/trains/meta/stations?q=${encodeURIComponent(term.trim())}&limit=20`);
+      const d = await r.json();
+      if (r.ok) setStations(d.data || []);
+    } catch { /* ignore */ }
   }
 
   async function searchTrains(e, overrides = {}) {
@@ -172,23 +191,29 @@ export default function App() {
     const d = overrides.date !== undefined ? overrides.date : date;
     const cls = overrides.classFilter !== undefined ? overrides.classFilter : classFilter;
     const srt = overrides.sortBy !== undefined ? overrides.sortBy : sortBy;
+    const qVal = overrides.nameQuery !== undefined ? overrides.nameQuery : nameQuery;
+    const append = Boolean(overrides.append);
+    const offset = append ? trains.length : 0;
 
     setLoading(true);
     setNotice("");
-    setConnecting([]);
+    if (!append) setConnecting([]);
     syncUrl("search", f.trim(), toVal.trim(), d, "");
     try {
-      const q = new URLSearchParams({ date: d, sort: srt });
+      const q = new URLSearchParams({ date: d, sort: srt, limit: "25", offset: String(offset) });
       if (f.trim()) q.set("from", f.trim());
       if (toVal.trim()) q.set("to", toVal.trim());
+      if (qVal.trim()) q.set("q", qVal.trim());
       if (cls && cls !== "ALL") q.set("class", cls);
       const r = await fetch(`${API}/trains?${q}`);
       const data = await r.json();
       if (!r.ok) throw new Error(data.message || "Search failed");
-      setTrains(data.data || []);
-      setConnecting(data.connecting || []);
-      if (!data.data.length && !(data.connecting?.length)) {
-        showNotice("No direct or 1-stop routes matched. Try clearing filters or picking a popular route.", "warn");
+      setTrains(prev => (append ? [...prev, ...(data.data || [])] : (data.data || [])));
+      setTotalMatched(data.total ?? data.count ?? 0);
+      setHasMore(Boolean(data.hasMore));
+      if (!append) setConnecting(data.connecting || []);
+      if (!append && !data.data.length && !(data.connecting?.length)) {
+        showNotice("No direct or 1-stop routes matched. Try clearing filters or checking station spelling/code.", "warn");
       }
     } catch (error) {
       showNotice(error instanceof TypeError ? "Cannot reach the backend service." : error.message, "warn");
@@ -229,9 +254,10 @@ export default function App() {
   function clearSearch() {
     setFrom("");
     setTo("");
+    setNameQuery("");
     setClassFilter("ALL");
     setSortBy("departure");
-    searchTrains(null, { from: "", to: "", classFilter: "ALL", sortBy: "departure" });
+    searchTrains(null, { from: "", to: "", nameQuery: "", classFilter: "ALL", sortBy: "departure" });
   }
 
   function toggleFavoriteCurrent() {
@@ -353,15 +379,15 @@ export default function App() {
               <div className="hero-inner">
                 <div className="hero-copy">
                   <h1>{tCopy.heroTitle1}<br />{tCopy.heroTitle2}</h1>
-                  <p>{tCopy.heroDesc(allTrains.length)}</p>
+                  <p>{tCopy.heroDesc(totalTrainsCount.toLocaleString("en-IN"))}</p>
                   <div className="hero-points">
                     <span><ShieldCheck size={15} /> {tCopy.heroPoint1}</span>
                     <span><Radio size={15} /> {tCopy.heroPoint2}</span>
                   </div>
                 </div>
                 <div className="hero-metrics">
-                  <div><strong className="tnum">{allTrains.length}</strong><span>{tCopy.statRoutes}</span></div>
-                  <div><strong className="tnum">{stations.length || 50}</strong><span>{tCopy.statStations}</span></div>
+                  <div><strong className="tnum">{totalTrainsCount.toLocaleString("en-IN")}</strong><span>{tCopy.statRoutes}</span></div>
+                  <div><strong className="tnum">{totalStationsCount.toLocaleString("en-IN")}</strong><span>{tCopy.statStations}</span></div>
                   <div><strong className="tnum">7</strong><span>{tCopy.statClasses}</span></div>
                 </div>
               </div>
@@ -390,7 +416,7 @@ export default function App() {
                   <span>{tCopy.from}</span>
                   <div className="field">
                     <MapPin size={18} />
-                    <input list="station-list" value={from} onChange={e => setFrom(e.target.value)} placeholder="Any station or code (e.g. CNB)" />
+                    <input list="station-list" value={from} onChange={e => { setFrom(e.target.value); fetchStationSuggestions(e.target.value); }} placeholder="Any station or code (e.g. NDLS)" />
                   </div>
                 </label>
                 <button type="button" className="swap-btn" onClick={() => { setFrom(to); setTo(from); }} aria-label="Swap stations"><ArrowRightLeft size={18} /></button>
@@ -398,7 +424,7 @@ export default function App() {
                   <span>{tCopy.to}</span>
                   <div className="field">
                     <MapPin size={18} />
-                    <input list="station-list" value={to} onChange={e => setTo(e.target.value)} placeholder="Any station or code (e.g. PNBE)" />
+                    <input list="station-list" value={to} onChange={e => { setTo(e.target.value); fetchStationSuggestions(e.target.value); }} placeholder="Any station or code (e.g. PNBE)" />
                   </div>
                 </label>
                 <label>
@@ -447,6 +473,16 @@ export default function App() {
                 </div>
                 <div className="results-controls">
                   <div className="control-group">
+                    <Search size={13} />
+                    <input
+                      value={nameQuery}
+                      onChange={e => setNameQuery(e.target.value)}
+                      onKeyDown={e => { if (e.key === "Enter") searchTrains(null, { nameQuery: e.target.value }); }}
+                      placeholder="Train # or name"
+                      style={{ border: 0, outline: 0, background: "transparent", width: 120, fontSize: 11, color: "inherit" }}
+                    />
+                  </div>
+                  <div className="control-group">
                     <Filter size={14} />
                     <select value={classFilter} onChange={e => { setClassFilter(e.target.value); searchTrains(null, { classFilter: e.target.value }); }}>
                       <option value="ALL">All Classes</option>
@@ -462,7 +498,9 @@ export default function App() {
                       <option value="fare">Sort: Lowest Fare</option>
                     </select>
                   </div>
-                  <span className="result-count tnum">{trains.length} trains</span>
+                  <span className="result-count tnum">
+                    {trains.length} of {totalMatched.toLocaleString("en-IN")} trains
+                  </span>
                 </div>
               </div>
 
@@ -552,6 +590,14 @@ export default function App() {
                       </article>
                     );
                   })}
+                </div>
+              )}
+
+              {!loading && trains.length > 0 && hasMore && (
+                <div style={{ textAlign: "center", marginTop: 18 }}>
+                  <button type="button" className="outline-btn" onClick={() => searchTrains(null, { append: true })}>
+                    Load more trains ({trains.length} / {totalMatched.toLocaleString("en-IN")})
+                  </button>
                 </div>
               )}
 
