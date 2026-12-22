@@ -38,6 +38,7 @@ db.exec(`
     run_days_json TEXT NOT NULL DEFAULT '["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]',
     base_fare INTEGER NOT NULL DEFAULT 0,
     pantry INTEGER NOT NULL DEFAULT 0,
+    coaches_json TEXT NOT NULL DEFAULT '[]',
     created_at TEXT DEFAULT CURRENT_TIMESTAMP
   );
 
@@ -73,20 +74,33 @@ db.exec(`
   ON train_classes(train_id);
 `);
 
-// Ensure initial catalog & updated IRCTC-aligned base fares are present in SQLite.
-const trainCount = db.prepare("SELECT COUNT(*) AS c FROM trains").get().c;
+// Safe additive migration for coaches_json
+const trainCols = new Set(db.prepare("PRAGMA table_info(trains)").all().map(c => c.name));
+if (!trainCols.has("coaches_json")) {
+  db.exec("ALTER TABLE trains ADD COLUMN coaches_json TEXT NOT NULL DEFAULT '[]'");
+}
 
 const upsertTrain = db.prepare(`
   INSERT INTO trains (
     id, number, name, type, from_station, to_station,
     departure, arrival, duration, duration_minutes, days,
-    run_days_json, base_fare, pantry
-  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    run_days_json, base_fare, pantry, coaches_json
+  ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   ON CONFLICT(id) DO UPDATE SET
     number = excluded.number,
     name = excluded.name,
     type = excluded.type,
-    base_fare = excluded.base_fare
+    from_station = excluded.from_station,
+    to_station = excluded.to_station,
+    departure = excluded.departure,
+    arrival = excluded.arrival,
+    duration = excluded.duration,
+    duration_minutes = excluded.duration_minutes,
+    days = excluded.days,
+    run_days_json = excluded.run_days_json,
+    base_fare = excluded.base_fare,
+    pantry = excluded.pantry,
+    coaches_json = excluded.coaches_json
 `);
 
 const upsertClass = db.prepare(`
@@ -97,6 +111,7 @@ const upsertClass = db.prepare(`
     capacity = excluded.capacity
 `);
 
+const deleteStops = db.prepare("DELETE FROM train_stops WHERE train_id = ?");
 const insertStop = db.prepare(`
   INSERT INTO train_stops (
     train_id, stop_order, station, code, arrival, departure,
@@ -105,43 +120,24 @@ const insertStop = db.prepare(`
 `);
 
 const syncTx = db.transaction(() => {
-  if (trainCount === 0) {
-    for (const t of initialTrains) {
-      upsertTrain.run(
-        t.id, t.number, t.name, t.type || "Express",
-        t.from, t.to, t.departure, t.arrival,
-        t.duration, t.durationMinutes || 0, t.days || "Daily",
-        JSON.stringify(t.runDays || ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]),
-        t.fare, t.pantry ? 1 : 0
-      );
-      for (const cls of t.classes || []) {
-        upsertClass.run(t.id, cls, t.classFares?.[cls] ?? t.fare, t.classCapacity?.[cls] ?? 50);
-      }
-      (t.stops || []).forEach((s, idx) => {
-        insertStop.run(t.id, idx + 1, s.station, s.code, s.arrival, s.departure, s.halt || "—", s.distanceKm || 0, s.day || 1, s.platform || 1);
-      });
+  for (const t of initialTrains) {
+    upsertTrain.run(
+      t.id, t.number, t.name, t.type || "Express",
+      t.from, t.to, t.departure, t.arrival,
+      t.duration, t.durationMinutes || 0, t.days || "Daily",
+      JSON.stringify(t.runDays || ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]),
+      t.fare, t.pantry ? 1 : 0, JSON.stringify(t.coaches || [])
+    );
+    for (const cls of t.classes || []) {
+      upsertClass.run(t.id, cls, t.classFares?.[cls] ?? t.fare, t.classCapacity?.[cls] ?? 50);
     }
-  } else {
-    // Sync legacy 12002 -> 12004 rename and updated IRCTC-aligned base fares
-    db.prepare("DELETE FROM trains WHERE id = 12002").run();
-    for (const t of initialTrains) {
-      const existing = db.prepare("SELECT id FROM trains WHERE id = ?").get(t.id);
-      upsertTrain.run(
-        t.id, t.number, t.name, t.type || "Express",
-        t.from, t.to, t.departure, t.arrival,
-        t.duration, t.durationMinutes || 0, t.days || "Daily",
-        JSON.stringify(t.runDays || ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]),
-        t.fare, t.pantry ? 1 : 0
+    deleteStops.run(t.id);
+    (t.stops || []).forEach((s, idx) => {
+      insertStop.run(
+        t.id, idx + 1, s.station, s.code, s.arrival, s.departure,
+        s.halt || "—", s.distanceKm || 0, s.day || 1, s.platform || 1
       );
-      for (const cls of t.classes || []) {
-        upsertClass.run(t.id, cls, t.classFares?.[cls] ?? t.fare, t.classCapacity?.[cls] ?? 50);
-      }
-      if (!existing) {
-        (t.stops || []).forEach((s, idx) => {
-          insertStop.run(t.id, idx + 1, s.station, s.code, s.arrival, s.departure, s.halt || "—", s.distanceKm || 0, s.day || 1, s.platform || 1);
-        });
-      }
-    }
+    });
   }
 });
 syncTx();

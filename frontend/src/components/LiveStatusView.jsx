@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { Radio, Search } from "lucide-react";
 import WhereIsMyTrainTracker from "./WhereIsMyTrainTracker.jsx";
 
-export default function LiveStatusView({ trains, defaultDate }) {
-  const [selectedId, setSelectedId] = useState(trains[0]?.id ? String(trains[0].id) : "");
+export default function LiveStatusView({ trains, defaultDate, initialTrainId, theme, onTrackChange }) {
+  const [selectedId, setSelectedId] = useState(initialTrainId || (trains[0]?.id ? String(trains[0].id) : ""));
   const [date, setDate] = useState(defaultDate);
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -27,7 +27,9 @@ export default function LiveStatusView({ trains, defaultDate }) {
 
   useEffect(() => {
     if (trains.length && !trains.some(t => String(t.id) === selectedId)) {
-      const firstId = String(trains[0].id);
+      const firstId = initialTrainId && trains.some(t => String(t.id) === initialTrainId)
+        ? initialTrainId
+        : String(trains[0].id);
       setSelectedId(firstId);
       fetchStatus(firstId, date);
     }
@@ -56,6 +58,7 @@ export default function LiveStatusView({ trains, defaultDate }) {
             value={selectedId}
             onChange={e => {
               setSelectedId(e.target.value);
+              onTrackChange?.(e.target.value);
               fetchStatus(e.target.value, date);
             }}
           >
@@ -93,6 +96,7 @@ export default function LiveStatusView({ trains, defaultDate }) {
             date={date}
             sourceLabel={payload.source}
             liveExternalData={payload.mode === "external" ? payload.data.liveData : null}
+            theme={theme}
           />
         </div>
       )}

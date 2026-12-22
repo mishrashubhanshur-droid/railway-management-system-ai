@@ -1,34 +1,37 @@
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import {
   TrainFront, Search, MessageSquare, MapPin, Clock3, ArrowRightLeft,
   CalendarDays, X, Send, ShieldCheck, Route, Radio, BarChart3,
   Filter, SlidersHorizontal, UtensilsCrossed, UserCircle2, LogOut,
-  ExternalLink, IndianRupee,
+  ExternalLink, IndianRupee, Moon, Sun, Star, GitCompareArrows,
+  Armchair, Share2, Command, ArrowRight,
 } from "lucide-react";
 import FareModal from "./components/FareModal.jsx";
 import RouteModal from "./components/RouteModal.jsx";
 import LiveStatusModal from "./components/LiveStatusModal.jsx";
 import AuthModal from "./components/AuthModal.jsx";
+import CoachGuideModal from "./components/CoachGuideModal.jsx";
+import CompareModal from "./components/CompareModal.jsx";
+import CommandPalette from "./components/CommandPalette.jsx";
 import LiveStatusView from "./components/LiveStatusView.jsx";
 import DashboardView from "./components/DashboardView.jsx";
+import { COPY } from "./i18n.js";
 
 const API = "/api";
 const IRCTC_URL = "https://www.irctc.co.in/nget/train-search";
 const money = n => `~₹${Number(n).toLocaleString("en-IN")}`;
 const localDate = () => {
   const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
 };
 
 const QUICK_ROUTES = [
   { from: "Howrah", to: "Patna" },
   { from: "New Delhi", to: "Patna" },
+  { from: "Kanpur Central", to: "Patna" },
   { from: "New Delhi", to: "Varanasi" },
   { from: "New Delhi", to: "Mumbai Central" },
-  { from: "New Delhi", to: "Lucknow" },
+  { from: "Chennai", to: "Patna" },
 ];
 
 const AI_QUICK_PROMPTS = [
@@ -39,19 +42,46 @@ const AI_QUICK_PROMPTS = [
   "Where to book tickets",
 ];
 
+function readInitialParams() {
+  const sp = new URLSearchParams(window.location.search);
+  return {
+    from: sp.get("from") || "",
+    to: sp.get("to") || "",
+    date: sp.get("date") || localDate(),
+    track: sp.get("track") || "",
+  };
+}
+
 export default function App() {
-  const [activeTab, setActiveTab] = useState("search");
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [date, setDate] = useState(localDate);
+  const init = useMemo(() => readInitialParams(), []);
+
+  const [theme, setTheme] = useState(() => localStorage.getItem("railmate_theme") || "light");
+  const [lang, setLang] = useState(() => localStorage.getItem("railmate_lang") || "en");
+  const tCopy = COPY[lang] || COPY.en;
+
+  const [activeTab, setActiveTab] = useState(init.track ? "live" : "search");
+  const [trackTrainId, setTrackTrainId] = useState(init.track);
+  const [from, setFrom] = useState(init.from);
+  const [to, setTo] = useState(init.to);
+  const [date, setDate] = useState(init.date);
   const [classFilter, setClassFilter] = useState("ALL");
   const [sortBy, setSortBy] = useState("departure");
   const [stations, setStations] = useState([]);
   const [allTrains, setAllTrains] = useState([]);
   const [trains, setTrains] = useState([]);
+  const [connecting, setConnecting] = useState([]);
   const [loading, setLoading] = useState(false);
   const [notice, setNotice] = useState("");
   const [noticeTone, setNoticeTone] = useState("info");
+
+  const [favorites, setFavorites] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("railmate_favs") || "[]"); } catch { return []; }
+  });
+  const [compareIds, setCompareIds] = useState([]);
+  const [compareOpen, setCompareOpen] = useState(false);
+  const [coachTrain, setCoachTrain] = useState(null);
+  const [coachOpen, setCoachOpen] = useState(false);
+  const [cmdOpen, setCmdOpen] = useState(false);
 
   const [token, setToken] = useState(() => localStorage.getItem("railmate_token") || "");
   const [user, setUser] = useState(null);
@@ -59,14 +89,54 @@ export default function App() {
 
   const [chatOpen, setChatOpen] = useState(false);
   const [messages, setMessages] = useState([
-    { role: "assistant", text: "Hi! Ask me about train timings, indicative IRCTC fares, route stops, or train numbers." },
+    { role: "assistant", text: "Hi! Ask me about train timings, approx. IRCTC fares, route stops, or train numbers." },
   ]);
   const [chatInput, setChatInput] = useState("");
 
-  const [fareTarget, setFareTarget] = useState(null); // { train, classCode }
+  const [fareTarget, setFareTarget] = useState(null);
   const [routeTrain, setRouteTrain] = useState(null);
   const [liveTrain, setLiveTrain] = useState(null);
   const [refreshKey, setRefreshKey] = useState(0);
+
+  // Persist dark/light theme on root element
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+    localStorage.setItem("railmate_theme", theme);
+  }, [theme]);
+
+  useEffect(() => {
+    localStorage.setItem("railmate_lang", lang);
+  }, [lang]);
+
+  useEffect(() => {
+    localStorage.setItem("railmate_favs", JSON.stringify(favorites));
+  }, [favorites]);
+
+  // Global Ctrl+K / Cmd+K shortcut for Command Palette
+  useEffect(() => {
+    const onKey = e => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setCmdOpen(v => !v);
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
+
+  // Sync shareable URL query params
+  function syncUrl(nextTab, f, toVal, dVal, trk) {
+    const sp = new URLSearchParams();
+    if (nextTab === "live" && trk) {
+      sp.set("track", trk);
+    } else {
+      if (f) sp.set("from", f);
+      if (toVal) sp.set("to", toVal);
+      if (dVal && dVal !== localDate()) sp.set("date", dVal);
+    }
+    const qs = sp.toString();
+    window.history.replaceState({}, "", qs ? `?${qs}` : window.location.pathname);
+  }
 
   function showNotice(msg, tone = "info") {
     setNotice(msg);
@@ -77,17 +147,10 @@ export default function App() {
     if (!existingToken) return;
     try {
       const r = await fetch(`${API}/auth/me`, { headers: { Authorization: `Bearer ${existingToken}` } });
-      if (!r.ok) {
-        localStorage.removeItem("railmate_token");
-        setToken("");
-        setUser(null);
-        return;
-      }
+      if (!r.ok) { localStorage.removeItem("railmate_token"); setToken(""); setUser(null); return; }
       const d = await r.json();
       setUser(d.user);
-    } catch {
-      // ignore offline
-    }
+    } catch { /* ignore */ }
   }
 
   async function loadMetaAndAllTrains() {
@@ -99,31 +162,34 @@ export default function App() {
       const [sData, tData] = await Promise.all([sRes.json(), tRes.json()]);
       if (sRes.ok) setStations(sData.data || []);
       if (tRes.ok) setAllTrains(tData.data || []);
-    } catch {
-      // handled in searchTrains
-    }
+    } catch { /* handled in search */ }
   }
 
   async function searchTrains(e, overrides = {}) {
     e?.preventDefault();
     const f = overrides.from !== undefined ? overrides.from : from;
-    const t = overrides.to !== undefined ? overrides.to : to;
+    const toVal = overrides.to !== undefined ? overrides.to : to;
     const d = overrides.date !== undefined ? overrides.date : date;
     const cls = overrides.classFilter !== undefined ? overrides.classFilter : classFilter;
     const srt = overrides.sortBy !== undefined ? overrides.sortBy : sortBy;
 
     setLoading(true);
     setNotice("");
+    setConnecting([]);
+    syncUrl("search", f.trim(), toVal.trim(), d, "");
     try {
       const q = new URLSearchParams({ date: d, sort: srt });
       if (f.trim()) q.set("from", f.trim());
-      if (t.trim()) q.set("to", t.trim());
+      if (toVal.trim()) q.set("to", toVal.trim());
       if (cls && cls !== "ALL") q.set("class", cls);
       const r = await fetch(`${API}/trains?${q}`);
       const data = await r.json();
       if (!r.ok) throw new Error(data.message || "Search failed");
       setTrains(data.data || []);
-      if (!data.data.length) showNotice("No trains matched that filter. Try clearing stations or picking another route.", "warn");
+      setConnecting(data.connecting || []);
+      if (!data.data.length && !(data.connecting?.length)) {
+        showNotice("No direct or 1-stop routes matched. Try clearing filters or picking a popular route.", "warn");
+      }
     } catch (error) {
       showNotice(error instanceof TypeError ? "Cannot reach the backend service." : error.message, "warn");
     } finally {
@@ -134,7 +200,7 @@ export default function App() {
   useEffect(() => {
     restoreSession(token);
     loadMetaAndAllTrains();
-    searchTrains();
+    searchTrains(null, { from: init.from, to: init.to, date: init.date });
   }, []);
 
   function handleAuthenticated(newToken, loggedInUser, message) {
@@ -153,7 +219,7 @@ export default function App() {
     showNotice("Signed out.", "info");
   }
 
-  function applyQuickRoute(route) {
+  function applyRoute(route) {
     setFrom(route.from);
     setTo(route.to);
     setActiveTab("search");
@@ -168,9 +234,38 @@ export default function App() {
     searchTrains(null, { from: "", to: "", classFilter: "ALL", sortBy: "departure" });
   }
 
-  function swapStations() {
-    setFrom(to);
-    setTo(from);
+  function toggleFavoriteCurrent() {
+    if (!from.trim() || !to.trim()) return;
+    const key = `${from.trim()}→${to.trim()}`;
+    setFavorites(prev => {
+      const exists = prev.some(x => `${x.from}→${x.to}` === key);
+      if (exists) return prev.filter(x => `${x.from}→${x.to}` !== key);
+      return [{ from: from.trim(), to: to.trim() }, ...prev].slice(0, 6);
+    });
+  }
+
+  const isCurrentFav = Boolean(from.trim() && to.trim() && favorites.some(x => x.from === from.trim() && x.to === to.trim()));
+
+  function toggleCompare(trainId) {
+    setCompareIds(prev => {
+      if (prev.includes(trainId)) return prev.filter(id => id !== trainId);
+      if (prev.length >= 3) {
+        showNotice("You can compare up to 3 trains at once.", "info");
+        return prev;
+      }
+      return [...prev, trainId];
+    });
+  }
+
+  const compareTrains = useMemo(() => trains.filter(t => compareIds.includes(t.id)), [trains, compareIds]);
+
+  async function copyShareLink() {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      showNotice("Shareable link copied to clipboard.", "success");
+    } catch {
+      showNotice(window.location.href, "info");
+    }
   }
 
   async function sendChat(e, overrideText) {
@@ -198,41 +293,50 @@ export default function App() {
       <header className="topbar no-print">
         <a className="brand" href="#top" onClick={e => { e.preventDefault(); setActiveTab("search"); }}>
           <span className="brand-icon"><TrainFront size={20} /></span>
-          <span>Rail<span className="brand-accent">Mate</span><small>RAILWAY FARES &amp; TRACKER</small></span>
+          <span>Rail<span className="brand-accent">Mate</span><small>{tCopy.brandSub}</small></span>
         </a>
         <nav className="nav-tabs">
-          <button className={activeTab === "search" ? "active" : ""} onClick={() => setActiveTab("search")}>
-            <Search size={14} /> Trains &amp; Fares
+          <button className={activeTab === "search" ? "active" : ""} onClick={() => { setActiveTab("search"); syncUrl("search", from, to, date, ""); }}>
+            <Search size={14} /> {tCopy.navFares}
           </button>
-          <button className={activeTab === "live" ? "active" : ""} onClick={() => setActiveTab("live")}>
-            <Radio size={14} /> Live Tracker
+          <button className={activeTab === "live" ? "active" : ""} onClick={() => { setActiveTab("live"); syncUrl("live", from, to, date, trackTrainId); }}>
+            <Radio size={14} /> {tCopy.navLive}
           </button>
           <button className={activeTab === "dashboard" ? "active" : ""} onClick={() => setActiveTab("dashboard")}>
-            <BarChart3 size={14} /> Overview
+            <BarChart3 size={14} /> {tCopy.navOverview}
           </button>
         </nav>
         <div className="header-actions">
+          <button className="icon-tool-btn cmd-trigger" onClick={() => setCmdOpen(true)} title="Command Palette (Ctrl+K)">
+            <Command size={14} /> <span className="cmd-hint">Ctrl+K</span>
+          </button>
+          <button className="icon-tool-btn lang-btn" onClick={() => setLang(l => (l === "en" ? "hi" : "en"))} title="Switch language">
+            {lang === "en" ? "हिं" : "EN"}
+          </button>
+          <button className="icon-tool-btn" onClick={() => setTheme(th => (th === "dark" ? "light" : "dark"))} title="Toggle dark mode">
+            {theme === "dark" ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
           {user ? (
             <button className="user-pill" onClick={handleLogout} title="Click to sign out">
-              <UserCircle2 size={16} />
-              <span>{user.name.split(" ")[0]} ({user.role})</span>
-              <LogOut size={13} />
+              <UserCircle2 size={15} />
+              <span>{user.name.split(" ")[0]}</span>
+              <LogOut size={12} />
             </button>
           ) : (
             <button className="outline-btn" onClick={() => setAuthOpen(true)}>
-              <UserCircle2 size={16} /> Sign In
+              <UserCircle2 size={15} /> {tCopy.signIn}
             </button>
           )}
           <button className="primary-btn header-ai-btn" onClick={() => setChatOpen(true)}>
-            <MessageSquare size={15} /> Help
+            <MessageSquare size={14} /> {tCopy.help}
           </button>
         </div>
       </header>
 
       <div className="mobile-nav no-print">
-        <button className={activeTab === "search" ? "active" : ""} onClick={() => setActiveTab("search")}>Fares</button>
-        <button className={activeTab === "live" ? "active" : ""} onClick={() => setActiveTab("live")}>Live</button>
-        <button className={activeTab === "dashboard" ? "active" : ""} onClick={() => setActiveTab("dashboard")}>Overview</button>
+        <button className={activeTab === "search" ? "active" : ""} onClick={() => setActiveTab("search")}>{tCopy.navFares}</button>
+        <button className={activeTab === "live" ? "active" : ""} onClick={() => setActiveTab("live")}>{tCopy.navLive}</button>
+        <button className={activeTab === "dashboard" ? "active" : ""} onClick={() => setActiveTab("dashboard")}>{tCopy.navOverview}</button>
       </div>
 
       <main className="no-print">
@@ -248,49 +352,64 @@ export default function App() {
             <section className="hero">
               <div className="hero-inner">
                 <div className="hero-copy">
-                  <h1>Check train fares,<br />schedules &amp; live routes.</h1>
-                  <p>Browse indicative Indian Railways class-wise ticket prices across {allTrains.length} major routes, view stoppages, and track trains in real time.</p>
+                  <h1>{tCopy.heroTitle1}<br />{tCopy.heroTitle2}</h1>
+                  <p>{tCopy.heroDesc(allTrains.length)}</p>
                   <div className="hero-points">
-                    <span><ShieldCheck size={15} /> IRCTC-aligned base fares</span>
-                    <span><Radio size={15} /> Where Is My Train-style tracker</span>
+                    <span><ShieldCheck size={15} /> {tCopy.heroPoint1}</span>
+                    <span><Radio size={15} /> {tCopy.heroPoint2}</span>
                   </div>
                 </div>
                 <div className="hero-metrics">
-                  <div><strong className="tnum">{allTrains.length}</strong><span>Routes</span></div>
-                  <div><strong className="tnum">{stations.length || 41}</strong><span>Stations</span></div>
-                  <div><strong className="tnum">7</strong><span>Classes</span></div>
+                  <div><strong className="tnum">{allTrains.length}</strong><span>{tCopy.statRoutes}</span></div>
+                  <div><strong className="tnum">{stations.length || 50}</strong><span>{tCopy.statStations}</span></div>
+                  <div><strong className="tnum">7</strong><span>{tCopy.statClasses}</span></div>
                 </div>
               </div>
             </section>
 
             <section className="search-card" id="search">
-              <div className="section-kicker"><Search size={15} /> SEARCH TRAINS &amp; FARES</div>
-              <h2>Where are you travelling?</h2>
+              <div className="section-row-between" style={{ marginBottom: 4 }}>
+                <div className="section-kicker"><Search size={15} /> {tCopy.searchKicker}</div>
+                <div style={{ display: "flex", gap: 6 }}>
+                  {from.trim() && to.trim() && (
+                    <button type="button" className={`mini-tool-btn ${isCurrentFav ? "fav-on" : ""}`} onClick={toggleFavoriteCurrent}>
+                      <Star size={13} fill={isCurrentFav ? "currentColor" : "none"} /> {isCurrentFav ? "Saved" : "Save"}
+                    </button>
+                  )}
+                  <button type="button" className="mini-tool-btn" onClick={copyShareLink}>
+                    <Share2 size={13} /> Share
+                  </button>
+                  <button type="button" className="mini-tool-btn" onClick={() => { setCoachTrain(null); setCoachOpen(true); }}>
+                    <Armchair size={13} /> Berth Guide
+                  </button>
+                </div>
+              </div>
+              <h2>{tCopy.searchHeading}</h2>
               <form className="search-form" onSubmit={searchTrains}>
                 <label>
-                  <span>FROM</span>
+                  <span>{tCopy.from}</span>
                   <div className="field">
                     <MapPin size={18} />
-                    <input list="station-list" value={from} onChange={e => setFrom(e.target.value)} placeholder="Any departure station" />
+                    <input list="station-list" value={from} onChange={e => setFrom(e.target.value)} placeholder="Any station or code (e.g. CNB)" />
                   </div>
                 </label>
-                <button type="button" className="swap-btn" onClick={swapStations} aria-label="Swap stations"><ArrowRightLeft size={18} /></button>
+                <button type="button" className="swap-btn" onClick={() => { setFrom(to); setTo(from); }} aria-label="Swap stations"><ArrowRightLeft size={18} /></button>
                 <label>
-                  <span>TO</span>
+                  <span>{tCopy.to}</span>
                   <div className="field">
                     <MapPin size={18} />
-                    <input list="station-list" value={to} onChange={e => setTo(e.target.value)} placeholder="Any destination station" />
+                    <input list="station-list" value={to} onChange={e => setTo(e.target.value)} placeholder="Any station or code (e.g. PNBE)" />
                   </div>
                 </label>
                 <label>
-                  <span>JOURNEY DATE</span>
+                  <span>{tCopy.date}</span>
                   <div className="field">
                     <CalendarDays size={18} />
                     <input type="date" min={localDate()} value={date} onChange={e => setDate(e.target.value)} required />
                   </div>
                 </label>
                 <button className="primary-btn search-submit" disabled={loading}>
-                  {loading ? "Searching..." : "Check fares"} <Search size={16} />
+                  {loading ? tCopy.searching : tCopy.searchBtn} <Search size={16} />
                 </button>
               </form>
               <datalist id="station-list">
@@ -298,14 +417,24 @@ export default function App() {
               </datalist>
 
               <div className="quick-routes">
-                <span className="quick-label">Popular:</span>
+                {favorites.length > 0 && (
+                  <>
+                    <span className="quick-label"><Star size={11} style={{ verticalAlign: "middle" }} /> {tCopy.favorites}</span>
+                    {favorites.map(r => (
+                      <button key={`fav-${r.from}-${r.to}`} type="button" className="quick-chip fav-chip" onClick={() => applyRoute(r)}>
+                        {r.from} → {r.to}
+                      </button>
+                    ))}
+                  </>
+                )}
+                <span className="quick-label">{tCopy.popular}</span>
                 {QUICK_ROUTES.map(r => (
-                  <button key={`${r.from}-${r.to}`} type="button" className="quick-chip" onClick={() => applyQuickRoute(r)}>
+                  <button key={`${r.from}-${r.to}`} type="button" className="quick-chip" onClick={() => applyRoute(r)}>
                     {r.from} → {r.to}
                   </button>
                 ))}
                 {(from || to || classFilter !== "ALL") && (
-                  <button type="button" className="quick-clear" onClick={clearSearch}>Show all trains</button>
+                  <button type="button" className="quick-clear" onClick={clearSearch}>{tCopy.showAll}</button>
                 )}
               </div>
             </section>
@@ -313,38 +442,21 @@ export default function App() {
             <section className="results-section">
               <div className="section-heading">
                 <div>
-                  <div className="section-kicker">INDICATIVE IRCTC BASE FARES</div>
-                  <h2>{from || to ? `${from || "Any"} → ${to || "Any"}` : "All Train Routes & Ticket Prices"}</h2>
+                  <div className="section-kicker">{tCopy.resultsKicker}</div>
+                  <h2>{from || to ? `${from || "Any"} → ${to || "Any"}` : tCopy.allRoutes}</h2>
                 </div>
                 <div className="results-controls">
                   <div className="control-group">
                     <Filter size={14} />
-                    <select
-                      value={classFilter}
-                      onChange={e => {
-                        setClassFilter(e.target.value);
-                        searchTrains(null, { classFilter: e.target.value });
-                      }}
-                    >
+                    <select value={classFilter} onChange={e => { setClassFilter(e.target.value); searchTrains(null, { classFilter: e.target.value }); }}>
                       <option value="ALL">All Classes</option>
-                      <option value="1A">1A (First AC)</option>
-                      <option value="2A">2A (AC 2 Tier)</option>
-                      <option value="3A">3A (AC 3 Tier)</option>
-                      <option value="SL">SL (Sleeper)</option>
-                      <option value="EC">EC (Exec Chair)</option>
-                      <option value="CC">CC (Chair Car)</option>
-                      <option value="2S">2S (2nd Sitting)</option>
+                      <option value="1A">1A</option><option value="2A">2A</option><option value="3A">3A</option>
+                      <option value="SL">SL</option><option value="EC">EC</option><option value="CC">CC</option><option value="2S">2S</option>
                     </select>
                   </div>
                   <div className="control-group">
                     <SlidersHorizontal size={14} />
-                    <select
-                      value={sortBy}
-                      onChange={e => {
-                        setSortBy(e.target.value);
-                        searchTrains(null, { sortBy: e.target.value });
-                      }}
-                    >
+                    <select value={sortBy} onChange={e => { setSortBy(e.target.value); searchTrains(null, { sortBy: e.target.value }); }}>
                       <option value="departure">Sort: Departure</option>
                       <option value="duration">Sort: Fastest</option>
                       <option value="fare">Sort: Lowest Fare</option>
@@ -354,112 +466,132 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="train-list">
-                {trains.map(t => (
-                  <article className="train-card" key={t.id}>
-                    <div className="train-card-main">
-                      <div className="train-name">
-                        <span className="train-icon"><TrainFront size={20} /></span>
-                        <div>
-                          <div className="train-title-row">
-                            <strong>{t.name}</strong>
-                            <span className="train-type-badge">{t.type}</span>
+              {loading && (
+                <div className="train-list">
+                  {[1, 2, 3].map(n => <div className="skeleton-card" key={n} />)}
+                </div>
+              )}
+
+              {!loading && trains.length > 0 && (
+                <div className="train-list">
+                  {trains.map(t => {
+                    const isChecked = compareIds.includes(t.id);
+                    return (
+                      <article className="train-card" key={t.id}>
+                        <div className="train-card-main">
+                          <div className="train-name">
+                            <span className="train-icon"><TrainFront size={20} /></span>
+                            <div>
+                              <div className="train-title-row">
+                                <strong>{t.name}</strong>
+                                <span className="train-type-badge">{t.type}</span>
+                                {t.isSegment && <span className="seg-badge">Intermediate stop · {t.segmentDistanceKm} km</span>}
+                              </div>
+                              <small>
+                                <span className="tnum">#{t.number}</span> · {t.days}
+                                {!t.runsOnSelectedDate && <span className="not-running-tag"> · Not on selected date</span>}
+                                {t.pantry && <span className="pantry-tag"> · <UtensilsCrossed size={10} /> Pantry</span>}
+                              </small>
+                            </div>
                           </div>
-                          <small>
-                            <span className="tnum">#{t.number}</span> · {t.days}
-                            {!t.runsOnSelectedDate && <span className="not-running-tag"> · Not scheduled on selected date</span>}
-                            {t.pantry && <span className="pantry-tag"> · <UtensilsCrossed size={10} /> Pantry</span>}
-                          </small>
+
+                          <div className="journey-time tnum">
+                            <div><strong>{t.departure}</strong><small>{t.from}</small></div>
+                            <div className="duration"><span></span><small><Clock3 size={12} /> {t.duration}</small></div>
+                            <div><strong>{t.arrival}</strong><small>{t.to}</small></div>
+                          </div>
+
+                          <div className="fare">
+                            <small>{tCopy.approxFrom}</small>
+                            <strong className="tnum">{money(t.fare)}</strong>
+                            <span className="fare-approx-note">{tCopy.estIrctc}</span>
+                            <a href={IRCTC_URL} target="_blank" rel="noopener noreferrer" className="book-btn" style={{ textDecoration: "none" }}>
+                              {tCopy.bookIrctc} <ExternalLink size={13} />
+                            </a>
+                          </div>
+                        </div>
+
+                        <div className="train-card-classes">
+                          <div className="class-chip-strip">
+                            {t.classes.map(cls => {
+                              const detail = t.fareDetails?.[cls];
+                              return (
+                                <button
+                                  key={cls}
+                                  type="button"
+                                  className="mini-class-card"
+                                  onClick={() => setFareTarget({ train: t, classCode: cls })}
+                                >
+                                  <div className="mini-class-top">
+                                    <strong>{cls}</strong>
+                                    <span className="tnum">{money(t.classFares?.[cls] ?? t.fare)}</span>
+                                  </div>
+                                  <em className="fare-sub-label">{detail?.className || cls}</em>
+                                </button>
+                              );
+                            })}
+                          </div>
+                          <div className="train-secondary-actions">
+                            <button type="button" className="text-action-btn" onClick={() => setFareTarget({ train: t, classCode: t.classes[0] })}>
+                              <IndianRupee size={13} /> {tCopy.fareDetails}
+                            </button>
+                            <button type="button" className="text-action-btn" onClick={() => setRouteTrain(t)}>
+                              <Route size={14} /> {tCopy.route} ({t.segmentStopsCount ?? t.stops?.length ?? 0})
+                            </button>
+                            <button type="button" className="text-action-btn" onClick={() => { setCoachTrain(t); setCoachOpen(true); }}>
+                              <Armchair size={14} /> {tCopy.coaches}
+                            </button>
+                            <button type="button" className="text-action-btn" onClick={() => setLiveTrain(t)}>
+                              <Radio size={14} /> {tCopy.trackLive}
+                            </button>
+                            <button type="button" className={`compare-toggle ${isChecked ? "active" : ""}`} onClick={() => toggleCompare(t.id)}>
+                              <GitCompareArrows size={13} /> {isChecked ? "Added" : tCopy.compare}
+                            </button>
+                          </div>
+                        </div>
+                      </article>
+                    );
+                  })}
+                </div>
+              )}
+
+              {!loading && connecting.length > 0 && (
+                <div className="connecting-section">
+                  <h3><Route size={17} /> {tCopy.connectingTitle} — No direct train found</h3>
+                  <div className="connecting-grid">
+                    {connecting.map((c, idx) => (
+                      <div className="conn-card" key={idx}>
+                        <div className="conn-head">
+                          <strong>Via {c.viaStation} ({c.viaCode})</strong>
+                          <span className="tnum">Total {money(c.combinedMinFare)} · {c.totalDistanceKm} km</span>
+                        </div>
+                        <div className="conn-leg">
+                          <span className="tnum"><strong>#{c.leg1.number}</strong> {c.leg1.from} ({c.leg1.departure}) <ArrowRight size={11} /> {c.leg1.to} ({c.leg1.arrival})</span>
+                          <small className="tnum">{money(c.leg1.minFare)}</small>
+                        </div>
+                        <div className="conn-leg">
+                          <span className="tnum"><strong>#{c.leg2.number}</strong> {c.leg2.from} ({c.leg2.departure}) <ArrowRight size={11} /> {c.leg2.to} ({c.leg2.arrival})</span>
+                          <small className="tnum">{money(c.leg2.minFare)}</small>
                         </div>
                       </div>
-
-                      <div className="journey-time tnum">
-                        <div><strong>{t.departure}</strong><small>{t.from}</small></div>
-                        <div className="duration"><span></span><small><Clock3 size={12} /> {t.duration}</small></div>
-                        <div><strong>{t.arrival}</strong><small>{t.to}</small></div>
-                      </div>
-
-                      <div className="fare">
-                        <small>APPROX. FARE FROM</small>
-                        <strong className="tnum">{money(t.fare)}</strong>
-                        <span className="fare-approx-note">est. IRCTC price</span>
-                        <a
-                          href={IRCTC_URL}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="book-btn"
-                          style={{ textDecoration: "none" }}
-                        >
-                          Book on IRCTC <ExternalLink size={13} />
-                        </a>
-                      </div>
-                    </div>
-
-                    <div className="train-card-classes">
-                      <div className="class-chip-strip">
-                        {t.classes.map(cls => {
-                          const detail = t.fareDetails?.[cls];
-                          return (
-                            <button
-                              key={cls}
-                              type="button"
-                              className="mini-class-card"
-                              onClick={() => setFareTarget({ train: t, classCode: cls })}
-                              title={`View ${detail?.className || cls} fare breakdown`}
-                            >
-                              <div className="mini-class-top">
-                                <strong>{cls}</strong>
-                                <span className="tnum">{money(t.classFares?.[cls] ?? t.fare)}</span>
-                              </div>
-                              <em className="fare-sub-label">{detail?.className || cls}</em>
-                            </button>
-                          );
-                        })}
-                      </div>
-                      <div className="train-secondary-actions">
-                        <button type="button" className="text-action-btn" onClick={() => setFareTarget({ train: t, classCode: t.classes[0] })}>
-                          <IndianRupee size={13} /> Fare Details
-                        </button>
-                        <button type="button" className="text-action-btn" onClick={() => setRouteTrain(t)}>
-                          <Route size={14} /> Route ({t.stops?.length || 0} stops)
-                        </button>
-                        <button type="button" className="text-action-btn" onClick={() => setLiveTrain(t)}>
-                          <Radio size={14} /> Track Live
-                        </button>
-                      </div>
-                    </div>
-                  </article>
-                ))}
-              </div>
-              <p className="subtle-note" style={{ marginTop: 14 }}>
-                Prices shown are approximate Indian Railways (IRCTC) end-to-end base fares. Exact live prices may vary with dynamic flexi-fare, catering choices, and GST.
-              </p>
-            </section>
-
-            <section className="services" id="services">
-              <div className="service-grid" style={{ gridTemplateColumns: "repeat(3, 1fr)" }}>
-                <div onClick={() => setActiveTab("search")} className="clickable">
-                  <IndianRupee size={18} />
-                  <strong>IRCTC-Aligned Fares</strong>
-                  <span>Compare class-wise base, child, and Tatkal estimated ticket prices.</span>
+                    ))}
+                  </div>
                 </div>
-                <div onClick={() => setActiveTab("live")} className="clickable">
-                  <Radio size={18} />
-                  <strong>Where Is My Train Tracker</strong>
-                  <span>Vertical live track view with platform info, speed, and route playback.</span>
-                </div>
-                <div onClick={() => setActiveTab("dashboard")} className="clickable">
-                  <BarChart3 size={18} />
-                  <strong>Fare &amp; Route Analytics</strong>
-                  <span>Average prices by class, train categories, and admin schedule updates.</span>
-                </div>
-              </div>
+              )}
+
+              <p className="subtle-note" style={{ marginTop: 14 }}>{tCopy.disclaimer}</p>
             </section>
           </>
         )}
 
         {activeTab === "live" && (
-          <LiveStatusView trains={allTrains.length ? allTrains : trains} defaultDate={date} />
+          <LiveStatusView
+            trains={allTrains.length ? allTrains : trains}
+            defaultDate={date}
+            initialTrainId={trackTrainId}
+            theme={theme}
+            onTrackChange={id => { setTrackTrainId(id); syncUrl("live", from, to, date, id); }}
+          />
         )}
 
         {activeTab === "dashboard" && (
@@ -473,32 +605,44 @@ export default function App() {
         )}
       </main>
 
+      {compareTrains.length > 0 && activeTab === "search" && (
+        <div className="compare-bar no-print">
+          <span><strong>{compareTrains.length}/3</strong> selected: {compareTrains.map(t => `#${t.number}`).join(", ")}</span>
+          <div style={{ display: "flex", gap: 8 }}>
+            <button className="outline-btn" onClick={() => setCompareIds([])}>Clear</button>
+            <button className="primary-btn" onClick={() => setCompareOpen(true)} disabled={compareTrains.length < 2}>
+              <GitCompareArrows size={14} /> Compare ({compareTrains.length})
+            </button>
+          </div>
+        </div>
+      )}
+
       <footer className="no-print">
         <a className="brand footer-brand" href="#top" onClick={e => { e.preventDefault(); setActiveTab("search"); }}>
           <span className="brand-icon"><TrainFront size={18} /></span>
-          <span>Rail<span className="brand-accent">Mate</span><small>RAILWAY FARES &amp; TRACKER</small></span>
+          <span>Rail<span className="brand-accent">Mate</span><small>{tCopy.brandSub}</small></span>
         </a>
-        <span>Indicative fares only · Book official tickets at irctc.co.in</span>
+        <span>{tCopy.footerNote}</span>
       </footer>
 
-      {authOpen && (
-        <AuthModal onClose={() => setAuthOpen(false)} onAuthenticated={handleAuthenticated} />
-      )}
-
-      {fareTarget && (
-        <FareModal
-          train={fareTarget.train}
-          classCode={fareTarget.classCode}
-          onClose={() => setFareTarget(null)}
+      {authOpen && <AuthModal onClose={() => setAuthOpen(false)} onAuthenticated={handleAuthenticated} />}
+      {fareTarget && <FareModal train={fareTarget.train} classCode={fareTarget.classCode} onClose={() => setFareTarget(null)} />}
+      {routeTrain && <RouteModal train={routeTrain} onClose={() => setRouteTrain(null)} />}
+      {liveTrain && <LiveStatusModal train={liveTrain} date={date} theme={theme} onClose={() => setLiveTrain(null)} />}
+      {coachOpen && <CoachGuideModal train={coachTrain} onClose={() => setCoachOpen(false)} />}
+      {compareOpen && <CompareModal trains={compareTrains} onClose={() => setCompareOpen(false)} />}
+      {cmdOpen && (
+        <CommandPalette
+          trains={allTrains.length ? allTrains : trains}
+          stations={stations}
+          theme={theme}
+          onClose={() => setCmdOpen(false)}
+          onToggleTheme={() => setTheme(th => (th === "dark" ? "light" : "dark"))}
+          onOpenTab={tab => setActiveTab(tab)}
+          onOpenCoachGuide={() => { setCoachTrain(null); setCoachOpen(true); }}
+          onSelectStation={st => { setFrom(st); setTo(""); setActiveTab("search"); searchTrains(null, { from: st, to: "" }); }}
+          onSelectTrainTrack={tr => { setTrackTrainId(String(tr.id)); setActiveTab("live"); syncUrl("live", from, to, date, String(tr.id)); }}
         />
-      )}
-
-      {routeTrain && (
-        <RouteModal train={routeTrain} onClose={() => setRouteTrain(null)} />
-      )}
-
-      {liveTrain && (
-        <LiveStatusModal train={liveTrain} date={date} onClose={() => setLiveTrain(null)} />
       )}
 
       {chatOpen && (
@@ -506,17 +650,12 @@ export default function App() {
           <section className="chat-panel" onClick={e => e.stopPropagation()}>
             <div className="chat-header">
               <div className="chat-avatar"><MessageSquare size={18} /></div>
-              <div>
-                <strong>RailMate Assistant</strong>
-                <small><span className="live-dot"></span> Online</small>
-              </div>
+              <div><strong>RailMate Assistant</strong><small><span className="live-dot"></span> Online</small></div>
               <button onClick={() => setChatOpen(false)} className="close-chat" aria-label="Close chat"><X /></button>
             </div>
             <div className="chat-messages">
               {messages.map((m, i) => (
-                <div className={`message ${m.role}`} key={i} style={{ whiteSpace: "pre-line" }}>
-                  {m.text}
-                </div>
+                <div className={`message ${m.role}`} key={i} style={{ whiteSpace: "pre-line" }}>{m.text}</div>
               ))}
             </div>
             <div className="chat-prompts">
@@ -528,7 +667,7 @@ export default function App() {
               <input value={chatInput} onChange={e => setChatInput(e.target.value)} placeholder="Ask train fares, timings, or route stops..." />
               <button aria-label="Send message"><Send size={17} /></button>
             </form>
-            <div className="chat-footnote">Indicative IRCTC base fares · Book official tickets on irctc.co.in.</div>
+            <div className="chat-footnote">Approx. IRCTC base fares · Book official tickets on irctc.co.in.</div>
           </section>
         </div>
       )}

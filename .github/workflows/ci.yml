@@ -1,0 +1,31 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Install root & backend & frontend deps
+        run: npm install && npm --prefix backend install && npm --prefix frontend install
+      - name: Build frontend
+        run: npm run build
+      - name: Smoke test backend API modules
+        run: |
+          node --input-type=module -e "
+            import app from './backend/src/server.js';
+            import { listTrains, findConnectingRoutes } from './backend/src/services/trainRepository.js';
+            const trains = listTrains();
+            if (trains.length < 15) throw new Error('Expected >= 15 trains, got ' + trains.length);
+            const conn = findConnectingRoutes('Chennai', 'Patna');
+            console.log('Trains loaded:', trains.length, '| Sample connecting routes MAS->PNBE:', conn.length);
+            process.exit(0);
+          "

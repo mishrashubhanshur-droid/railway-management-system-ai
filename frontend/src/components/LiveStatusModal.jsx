@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { X, Radio } from "lucide-react";
 import WhereIsMyTrainTracker from "./WhereIsMyTrainTracker.jsx";
 
-export default function LiveStatusModal({ train, date, onClose }) {
+export default function LiveStatusModal({ train, date, theme, onClose }) {
   const [payload, setPayload] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -46,6 +46,7 @@ export default function LiveStatusModal({ train, date, onClose }) {
               date={date}
               sourceLabel={payload.source}
               liveExternalData={payload.mode === "external" ? payload.data.liveData : null}
+              theme={theme}
             />
           )}
         </div>

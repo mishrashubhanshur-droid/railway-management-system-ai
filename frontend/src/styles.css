@@ -1646,3 +1646,296 @@ button:active:not(:disabled) { transform: scale(0.98); }
   font-weight: 600;
   margin: -4px 0 7px;
 }
+
+/* Full Feature Suite Styles: Dark Mode, Map, Coach Guide, Compare, Cmd Palette, Connecting Routes */
+.icon-tool-btn {
+  height: 36px;
+  min-width: 36px;
+  padding: 0 9px;
+  border: 1px solid #dce4f0;
+  background: #f8fafc;
+  color: #334155;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+}
+.icon-tool-btn:hover { background: #eff4ff; border-color: #bfd0f5; color: #1e40af; }
+.cmd-hint { font-size: 10px; color: #64748b; }
+.mini-tool-btn {
+  border: 1px solid #dce4f0;
+  background: #f8fafc;
+  color: #475569;
+  border-radius: 7px;
+  padding: 5px 9px;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.mini-tool-btn.fav-on { background: #fef9c3; border-color: #fde047; color: #854d0e; }
+.fav-chip { background: #fefce8; border-color: #fde047; color: #854d0e; }
+.seg-badge { background: #e0f2fe; color: #0369a1; font-size: 9px; font-weight: 800; padding: 2px 7px; border-radius: 10px; }
+.compare-toggle {
+  border: 1px solid #dde4f2;
+  background: transparent;
+  color: #475569;
+  border-radius: 7px;
+  padding: 4px 8px;
+  font-size: 11px;
+  font-weight: 700;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.compare-toggle.active { background: #dbeafe; border-color: #60a5fa; color: #1d4ed8; }
+.compare-bar {
+  position: fixed;
+  bottom: 18px;
+  left: 50%;
+  transform: translateX(-50%);
+  background: #0f172a;
+  color: #fff;
+  padding: 10px 16px;
+  border-radius: 12px;
+  box-shadow: 0 12px 36px #0f172a55;
+  display: flex;
+  align-items: center;
+  gap: 18px;
+  z-index: 40;
+  font-size: 12px;
+  flex-wrap: wrap;
+}
+.compare-table th { vertical-align: top; }
+.compare-name { font-size: 10px; font-weight: 500; color: #64748b; text-transform: none; margin-top: 2px; }
+.win-pill { display: inline-block; margin-left: 6px; font-size: 9px; font-weight: 800; background: #dcfce7; color: #15803d; padding: 2px 6px; border-radius: 8px; }
+
+.icon-edit {
+  width: 32px;
+  height: 32px;
+  border: 1px solid #d5e1f7;
+  background: #f0f5ff;
+  color: #1d4ed8;
+  border-radius: 8px;
+  display: grid;
+  place-items: center;
+}
+
+/* Skeleton Loader */
+@keyframes shimmer {
+  0% { background-position: -400px 0; }
+  100% { background-position: 400px 0; }
+}
+.skeleton-card {
+  height: 118px;
+  border-radius: 13px;
+  background: linear-gradient(90deg, #eef2f7 25%, #e2e8f0 50%, #eef2f7 75%);
+  background-size: 800px 100%;
+  animation: shimmer 1.2s infinite linear;
+}
+
+/* Connecting Routes */
+.connecting-section { margin-top: 24px; }
+.connecting-section h3 { display: flex; align-items: center; gap: 8px; font: 700 15px Manrope, sans-serif; color: #1e293b; margin: 0 0 12px; }
+.connecting-grid { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+.conn-card { background: #fff; border: 1px solid #e2e8f0; border-radius: 12px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px; }
+.conn-head { display: flex; justify-content: space-between; font-size: 12px; color: #1e40af; padding-bottom: 6px; border-bottom: 1px dashed #e2e8f0; }
+.conn-leg { display: flex; justify-content: space-between; align-items: center; font-size: 11px; color: #334155; }
+.conn-leg small { font-weight: 700; color: #0f172a; }
+
+/* Group Fare Calculator */
+.calc-controls { display: grid; grid-template-columns: 1fr 1fr 1.2fr; gap: 10px; margin-bottom: 12px; }
+.calc-controls label { display: flex; align-items: center; gap: 4px; font-size: 10px; font-weight: 700; color: #64748b; margin-bottom: 5px; }
+.stepper { display: flex; align-items: center; justify-content: space-between; border: 1px solid #dde3ef; border-radius: 8px; height: 34px; padding: 0 6px; background: #fff; }
+.stepper button { border: 0; background: #f1f5f9; width: 24px; height: 24px; border-radius: 6px; font-weight: 800; color: #1e293b; }
+.stepper span { font-size: 13px; font-weight: 800; }
+
+/* Interactive Leaflet Route Map */
+.wimt-split { display: grid; grid-template-columns: 1fr; gap: 14px; }
+.wimt-split.with-map { grid-template-columns: 1fr 1fr; align-items: start; }
+.map-card { border: 1px solid #e2e8f0; border-radius: 12px; overflow: hidden; background: #fff; position: sticky; top: 84px; }
+.map-canvas { width: 100%; height: 390px; z-index: 1; }
+.map-legend { display: flex; gap: 14px; padding: 8px 12px; font-size: 11px; color: #475569; border-top: 1px solid #e2e8f0; }
+.map-legend span { display: inline-flex; align-items: center; gap: 5px; }
+.leg-dot { display: inline-block; width: 10px; height: 10px; border-radius: 50%; }
+.leg-dot.done { background: #16a34a; }
+.leg-dot.rem { background: #64748b; }
+.leg-dot.train { background: #2563eb; border: 2px solid #fff; box-shadow: 0 0 0 2px #2563eb; }
+.map-train-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 4px #2563eb44, 0 2px 8px #0f172a88;
+}
+
+/* Coach Composition & Berth Guide */
+.coach-rake { display: flex; flex-wrap: wrap; gap: 5px; padding: 10px; background: #f4f6fb; border: 1px solid #e2e8f0; border-radius: 10px; }
+.coach-box { min-width: 40px; padding: 8px 6px; border-radius: 6px; font-size: 10px; font-weight: 800; text-align: center; color: #fff; }
+.coach-box.eng { background: #0f172a; }
+.coach-box.c1a { background: #7c3aed; }
+.coach-box.c2a { background: #2563eb; }
+.coach-box.c3a { background: #0284c7; }
+.coach-box.cec { background: #be123c; }
+.coach-box.ccc { background: #0891b2; }
+.coach-box.csl { background: #15803d; }
+.coach-box.c2s { background: #65a30d; }
+.coach-box.cpc { background: #d97706; }
+.coach-box.cgen { background: #64748b; }
+.coach-legend { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 8px; font-size: 10px; color: #64748b; }
+.coach-legend span { display: inline-flex; align-items: center; gap: 4px; }
+.coach-legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+.coach-legend i.c1a { background: #7c3aed; }
+.coach-legend i.c2a { background: #2563eb; }
+.coach-legend i.c3a { background: #0284c7; }
+.coach-legend i.csl { background: #15803d; }
+.coach-legend i.ccc { background: #0891b2; }
+.coach-legend i.cpc { background: #d97706; }
+.coach-legend i.cgen { background: #64748b; }
+
+.berth-finder-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
+.berth-input-card, .berth-bay-card { background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 10px; padding: 14px; }
+.berth-result { display: flex; align-items: center; gap: 12px; margin-top: 12px; background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 9px; padding: 10px 12px; }
+.berth-code-badge { width: 42px; height: 42px; border-radius: 10px; background: #1d4ed8; color: #fff; font: 800 14px Manrope, sans-serif; display: grid; place-items: center; flex-shrink: 0; }
+.berth-result strong { display: block; font-size: 13px; color: #0f172a; }
+.berth-result small { display: block; font-size: 11px; color: #475569; }
+.bay-title { display: block; font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.6px; margin-bottom: 10px; }
+.bay-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 7px; }
+.bay-seat { border: 1px solid #cbd5e1; background: #fff; border-radius: 7px; padding: 8px 4px; text-align: center; }
+.bay-seat strong { display: block; font-size: 12px; color: #0f172a; }
+.bay-seat span { display: block; font-size: 9px; font-weight: 800; color: #64748b; }
+.bay-seat.hit { background: #1d4ed8; border-color: #1d4ed8; }
+.bay-seat.hit strong, .bay-seat.hit span { color: #fff; }
+
+/* Command Palette */
+.cmd-palette {
+  width: min(560px, 100%);
+  background: #fff;
+  border-radius: 14px;
+  overflow: hidden;
+  box-shadow: 0 24px 70px #0f172a66;
+  animation: modalPop 0.16s ease both;
+}
+.cmd-input-row { display: flex; align-items: center; gap: 10px; padding: 14px 16px; border-bottom: 1px solid #e2e8f0; color: #64748b; }
+.cmd-input-row input { flex: 1; border: 0; outline: 0; font-size: 13px; color: #0f172a; background: transparent; }
+.cmd-input-row kbd { font-size: 10px; padding: 2px 6px; border-radius: 5px; background: #f1f5f9; border: 1px solid #cbd5e1; }
+.cmd-results { max-height: 360px; overflow-y: auto; padding: 8px; }
+.cmd-group-title { font-size: 10px; font-weight: 800; color: #64748b; text-transform: uppercase; letter-spacing: 0.7px; padding: 8px 10px 4px; }
+.cmd-item {
+  width: 100%;
+  border: 0;
+  background: transparent;
+  color: #1e293b;
+  padding: 9px 10px;
+  border-radius: 8px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12px;
+  text-align: left;
+}
+.cmd-item small { margin-left: auto; color: #64748b; font-size: 11px; }
+.cmd-item:hover { background: #eff6ff; color: #1d4ed8; }
+.cmd-empty { padding: 16px; text-align: center; font-size: 12px; color: #64748b; }
+
+/* Dark Mode */
+[data-theme="dark"] body,
+[data-theme="dark"] .app-shell { background: #0b1120; color: #e2e8f0; }
+[data-theme="dark"] .topbar,
+[data-theme="dark"] footer,
+[data-theme="dark"] .mobile-nav { background: #0f172a; border-color: #1e293b; }
+[data-theme="dark"] .brand,
+[data-theme="dark"] .train-name strong,
+[data-theme="dark"] .journey-time strong,
+[data-theme="dark"] .fare > strong,
+[data-theme="dark"] .section-heading h2,
+[data-theme="dark"] .search-card h2,
+[data-theme="dark"] .kpi-card strong,
+[data-theme="dark"] .chart-card h3,
+[data-theme="dark"] .modal-header h3,
+[data-theme="dark"] .wimt-metric strong,
+[data-theme="dark"] .wimt-station-title strong,
+[data-theme="dark"] .wimt-time-col,
+[data-theme="dark"] .trip-strip strong,
+[data-theme="dark"] .conn-head,
+[data-theme="dark"] .berth-result strong,
+[data-theme="dark"] .bay-seat strong,
+[data-theme="dark"] .cmd-item,
+[data-theme="dark"] .cmd-input-row input { color: #f1f5f9; }
+[data-theme="dark"] .nav-tabs { background: #1e293b; }
+[data-theme="dark"] .nav-tabs button { color: #94a3b8; }
+[data-theme="dark"] .nav-tabs button.active { background: #0f172a; color: #93c5fd; }
+[data-theme="dark"] .search-card,
+[data-theme="dark"] .train-card,
+[data-theme="dark"] .toolbar-card,
+[data-theme="dark"] .live-panel,
+[data-theme="dark"] .kpi-card,
+[data-theme="dark"] .chart-card,
+[data-theme="dark"] .modal-card,
+[data-theme="dark"] .cmd-palette,
+[data-theme="dark"] .wimt-horiz-track-card,
+[data-theme="dark"] .wimt-track-container,
+[data-theme="dark"] .map-card,
+[data-theme="dark"] .conn-card,
+[data-theme="dark"] .chat-panel,
+[data-theme="dark"] .empty-card { background: #111a2e; border-color: #1e293b; color: #e2e8f0; }
+[data-theme="dark"] .field,
+[data-theme="dark"] .select-input,
+[data-theme="dark"] .text-input,
+[data-theme="dark"] .control-group,
+[data-theme="dark"] .mini-class-card,
+[data-theme="dark"] .wimt-metric,
+[data-theme="dark"] .wimt-controls,
+[data-theme="dark"] .trip-strip,
+[data-theme="dark"] .fare-summary,
+[data-theme="dark"] .coach-rake,
+[data-theme="dark"] .berth-input-card,
+[data-theme="dark"] .berth-bay-card,
+[data-theme="dark"] .bay-seat,
+[data-theme="dark"] .stepper,
+[data-theme="dark"] .api-ep-row,
+[data-theme="dark"] .timeline-content,
+[data-theme="dark"] .admin-train-form { background: #0b1222; border-color: #243047; color: #e2e8f0; }
+[data-theme="dark"] .field input,
+[data-theme="dark"] .control-group select,
+[data-theme="dark"] .chat-compose input { color: #f1f5f9; }
+[data-theme="dark"] .modal-header,
+[data-theme="dark"] .modal-footer,
+[data-theme="dark"] .wimt-track-head,
+[data-theme="dark"] .chat-prompts,
+[data-theme="dark"] .chat-header,
+[data-theme="dark"] .chat-compose,
+[data-theme="dark"] .map-legend,
+[data-theme="dark"] .cmd-input-row { background: #0f172a; border-color: #1e293b; }
+[data-theme="dark"] .icon-tool-btn,
+[data-theme="dark"] .outline-btn,
+[data-theme="dark"] .mini-tool-btn,
+[data-theme="dark"] .pill-btn,
+[data-theme="dark"] .quick-chip,
+[data-theme="dark"] .compare-toggle { background: #1e293b; border-color: #334155; color: #e2e8f0; }
+[data-theme="dark"] .pill-btn.active { background: #2563eb; border-color: #2563eb; color: #fff; }
+[data-theme="dark"] .ticket-table th { background: #0f172a; color: #94a3b8; border-color: #1e293b; }
+[data-theme="dark"] .ticket-table td { color: #e2e8f0; border-color: #1e293b; }
+[data-theme="dark"] .message.assistant { background: #1e293b; color: #e2e8f0; }
+[data-theme="dark"] .wimt-stop-row { border-bottom-color: #1e293b; }
+[data-theme="dark"] .wimt-code { background: #1e293b; color: #cbd5e1; }
+[data-theme="dark"] .integration-card.ok { background: #052e16; border-color: #14532d; color: #86efac; }
+[data-theme="dark"] .integration-card.ok strong { color: #f0fdf4; }
+[data-theme="dark"] .mini-class-top { color: #f1f5f9; }
+[data-theme="dark"] .cmd-item:hover { background: #1e293b; color: #93c5fd; }
+
+@media (max-width: 980px) {
+  .wimt-split.with-map { grid-template-columns: 1fr; }
+  .map-card { position: static; }
+  .connecting-grid, .berth-finder-grid, .calc-controls { grid-template-columns: 1fr; }
+  .cmd-hint { display: none; }
+}
+@media (max-width: 720px) {
+  .map-canvas { height: 280px; }
+  .kpi-grid { grid-template-columns: repeat(2, 1fr) !important; }
+}

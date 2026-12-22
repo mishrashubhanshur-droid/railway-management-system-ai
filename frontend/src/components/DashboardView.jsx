@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import {
   BarChart3, TrainFront, MapPin, IndianRupee, RefreshCw,
-  Database, Radio, MessageSquare, Plus, Trash2, Lock, Code2, Play, Layers,
+  Database, Radio, MessageSquare, Plus, Trash2, Lock, Code2, Play, Layers, Pencil,
 } from "lucide-react";
 
 const money = n => `~₹${Number(n).toLocaleString("en-IN")}`;
@@ -30,6 +30,41 @@ export default function DashboardView({ refreshKey, user, token, onOpenAuth, onT
     departure: "08:00", arrival: "15:30", days: "Daily",
     slFare: "650", slCap: "72", acFare: "1550", acCap: "64", pantry: false,
   });
+  const [editingTrain, setEditingTrain] = useState(null);
+
+  async function handleSaveEdit(e) {
+    e.preventDefault();
+    if (!editingTrain) return;
+    setFormMsg("");
+    try {
+      const classes = Object.entries(editingTrain.fares || {}).map(([code, fare]) => ({
+        classCode: code,
+        fare: Number(fare),
+        capacity: editingTrain.classCapacity?.[code] || 64,
+      }));
+      const r = await fetch(`/api/trains/${editingTrain.id}`, {
+        method: "PUT",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${token}` },
+        body: JSON.stringify({
+          name: editingTrain.name,
+          type: editingTrain.type,
+          departure: editingTrain.departure,
+          arrival: editingTrain.arrival,
+          days: editingTrain.days,
+          pantry: editingTrain.pantry,
+          classes,
+        }),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.message || "Update failed.");
+      setFormMsg(d.message);
+      setEditingTrain(null);
+      await loadAll();
+      onTrainsChanged?.();
+    } catch (err) {
+      setFormMsg(err.message);
+    }
+  }
 
   async function loadAll() {
     setLoading(true);
@@ -255,6 +290,33 @@ export default function DashboardView({ refreshKey, user, token, onOpenAuth, onT
               </form>
             )}
 
+            {isAdmin && editingTrain && (
+              <form className="admin-train-form" onSubmit={handleSaveEdit}>
+                <input value={`#${editingTrain.number} (Editing)`} disabled />
+                <input placeholder="Train Name" value={editingTrain.name} onChange={e => setEditingTrain({ ...editingTrain, name: e.target.value })} required />
+                <select value={editingTrain.type} onChange={e => setEditingTrain({ ...editingTrain, type: e.target.value })}>
+                  <option>Express</option><option>Superfast</option><option>Rajdhani</option><option>Shatabdi</option><option>Jan Shatabdi</option><option>Vande Bharat</option>
+                </select>
+                <input type="time" value={editingTrain.departure} onChange={e => setEditingTrain({ ...editingTrain, departure: e.target.value })} required />
+                <input type="time" value={editingTrain.arrival} onChange={e => setEditingTrain({ ...editingTrain, arrival: e.target.value })} required />
+                <input placeholder="Days" value={editingTrain.days} onChange={e => setEditingTrain({ ...editingTrain, days: e.target.value })} />
+                {Object.keys(editingTrain.fares).map(cls => (
+                  <input
+                    key={cls}
+                    type="number"
+                    placeholder={`${cls} Fare (₹)`}
+                    value={editingTrain.fares[cls]}
+                    onChange={e => setEditingTrain({ ...editingTrain, fares: { ...editingTrain.fares, [cls]: e.target.value } })}
+                  />
+                ))}
+                <label className="checkbox-inline"><input type="checkbox" checked={Boolean(editingTrain.pantry)} onChange={e => setEditingTrain({ ...editingTrain, pantry: e.target.checked })} /> Pantry</label>
+                <div style={{ display: "flex", gap: 6 }}>
+                  <button type="submit" className="primary-btn">Save</button>
+                  <button type="button" className="outline-btn" onClick={() => setEditingTrain(null)}>Cancel</button>
+                </div>
+              </form>
+            )}
+
             <div className="table-scroll">
               <table className="ticket-table dash-table">
                 <thead>
@@ -277,9 +339,18 @@ export default function DashboardView({ refreshKey, user, token, onOpenAuth, onT
                       <td className="tnum">{Object.entries(t.classFares || {}).map(([c, f]) => `${c} ${money(f)}`).join(" · ")}</td>
                       <td>
                         {isAdmin ? (
-                          <button className="icon-remove" onClick={() => handleDeleteTrain(t)} aria-label={`Delete ${t.number}`}>
-                            <Trash2 size={14} />
-                          </button>
+                          <div style={{ display: "flex", gap: 6 }}>
+                            <button
+                              className="icon-edit"
+                              onClick={() => setEditingTrain({ ...t, fares: { ...t.classFares } })}
+                              aria-label={`Edit ${t.number}`}
+                            >
+                              <Pencil size={13} />
+                            </button>
+                            <button className="icon-remove" onClick={() => handleDeleteTrain(t)} aria-label={`Delete ${t.number}`}>
+                              <Trash2 size={14} />
+                            </button>
+                          </div>
                         ) : (
                           <span className="subtle-note">Read-only</span>
                         )}
