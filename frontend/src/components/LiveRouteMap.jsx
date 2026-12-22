@@ -32,6 +32,8 @@ export default function LiveRouteMap({ stops, fromIdx, toIdx, localRatio, phase,
     return () => {
       map.remove();
       mapRef.current = null;
+      tileRef.current = null;
+      layersRef.current = { full: null, done: null, markers: [], train: null };
     };
   }, []);
 
