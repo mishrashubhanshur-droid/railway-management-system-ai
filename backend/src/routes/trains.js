@@ -5,6 +5,7 @@ import {
   deleteTrainRecord,
   findConnectingRoutes,
   findTrain,
+  getStationBoard,
   searchStations,
   searchTrainsPaged,
   updateTrainRecord,
@@ -75,6 +76,12 @@ router.get("/meta/stations", (req, res) => {
   res.json({ success: true, count: rows.length, data: rows.map(r => r.name), items: rows, classes: CLASS_META });
 });
 
+router.get("/station/:code/board", (req, res) => {
+  const board = getStationBoard(req.params.code);
+  if (!board) return res.status(404).json({ success: false, message: "Station not found." });
+  res.json({ success: true, data: board });
+});
+
 router.get("/connect", (req, res) => {
   const from = String(req.query.from || "").trim();
   const to = String(req.query.to || "").trim();
@@ -88,6 +95,7 @@ router.get("/", (req, res) => {
   const to = String(req.query.to || "").trim();
   const query = String(req.query.q || "").trim();
   const classFilter = String(req.query.class || "").trim().toUpperCase();
+  const typeFilter = String(req.query.type || "").trim();
   const sort = String(req.query.sort || "departure").trim().toLowerCase();
   const date = String(req.query.date || "").trim();
   const limit = Math.max(1, Math.min(100, Number(req.query.limit || 30)));
@@ -97,7 +105,7 @@ router.get("/", (req, res) => {
     return res.status(400).json({ success: false, message: "Please provide a valid journey date (YYYY-MM-DD)." });
   }
 
-  const { total, items } = searchTrainsPaged({ from, to, query, classFilter, sort, limit, offset });
+  const { total, items, insights } = searchTrainsPaged({ from, to, query, classFilter, typeFilter, sort, limit, offset });
   const enriched = items.map(t => enrichTrain(t, date));
   const connecting = total === 0 && from && to ? findConnectingRoutes(from, to) : [];
 
@@ -108,6 +116,7 @@ router.get("/", (req, res) => {
     offset,
     limit,
     hasMore: offset + enriched.length < total,
+    insights: insights || null,
     data: enriched,
     connecting,
   });

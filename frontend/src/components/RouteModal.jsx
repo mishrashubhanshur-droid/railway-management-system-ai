@@ -1,6 +1,6 @@
 import { X, Route, MapPin } from "lucide-react";
 
-export default function RouteModal({ train, onClose }) {
+export default function RouteModal({ train, onClose, onOpenStation }) {
   const stops = train.stops || [];
 
   return (
@@ -34,7 +34,21 @@ export default function RouteModal({ train, onClose }) {
                 </div>
                 <div className="timeline-content">
                   <div className="timeline-top">
-                    <strong>{s.station} <small>({s.code})</small></strong>
+                    <strong>
+                      {s.station}{" "}
+                      {onOpenStation ? (
+                        <button
+                          type="button"
+                          className="station-link-code"
+                          onClick={() => { onOpenStation(s.code); onClose(); }}
+                          title={`Open Station Board for ${s.station}`}
+                        >
+                          {s.code}
+                        </button>
+                      ) : (
+                        <small>({s.code})</small>
+                      )}
+                    </strong>
                     <span className="platform-chip">PF {s.platform}</span>
                   </div>
                   <div className="timeline-meta">

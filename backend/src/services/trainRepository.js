@@ -198,17 +198,32 @@ function applySegmentSlice(train, fromIdx, toIdx) {
 }
 
 // Fast SQL-indexed paginated search across ALL 5,208 trains (plus intermediate stop matching!)
-export function searchTrainsPaged({ from = "", to = "", query = "", classFilter = "", sort = "departure", limit = 30, offset = 0 }) {
+export function searchTrainsPaged({ from = "", to = "", query = "", classFilter = "", typeFilter = "", sort = "departure", limit = 30, offset = 0 }) {
   const f = String(from || "").trim();
   const t = String(to || "").trim();
   const q = String(query || "").trim();
   const cls = String(classFilter || "").trim().toUpperCase();
+  const tf = String(typeFilter || "").trim().toLowerCase();
   const lim = Math.max(1, Math.min(100, Number(limit) || 30));
   const off = Math.max(0, Number(offset) || 0);
 
+  const matchType = (trainType, trainName) => {
+    if (!tf || tf === "all") return true;
+    const hay = `${trainType} ${trainName}`.toLowerCase();
+    if (tf === "rajdhani") return /raj/.test(hay);
+    if (tf === "shatabdi") return /shatabdi|sht/.test(hay) && !/jan/.test(hay);
+    if (tf === "jan shatabdi") return /jan/.test(hay) && /sht|shatabdi/.test(hay);
+    if (tf === "duronto") return /dur|drnt/.test(hay);
+    if (tf === "garib rath") return /garib/.test(hay);
+    if (tf === "vande bharat") return /vande/.test(hay);
+    if (tf === "superfast") return /\bsf\b|superfast/.test(hay);
+    if (tf === "express") return /exp/.test(hay);
+    return hay.includes(tf);
+  };
+
   const orderCol = sort === "fare" ? "t.base_fare ASC" : sort === "duration" ? "t.duration_minutes ASC" : "t.departure ASC, t.number ASC";
 
-  // Case A: No from/to filter (browse all 5,208 or search by train name/number/class)
+  // Case A: No from/to filter (browse all 5,208 or search by train name/number/class/type)
   if (!f && !t) {
     const where = [];
     const params = [];
@@ -220,6 +235,17 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
     if (cls && cls !== "ALL") {
       where.push("EXISTS (SELECT 1 FROM train_classes tc WHERE tc.train_id = t.id AND tc.class_code = ?)");
       params.push(cls);
+    }
+    if (tf && tf !== "all") {
+      if (tf === "rajdhani") where.push("(LOWER(t.type) LIKE '%raj%' OR LOWER(t.name) LIKE '%rajdhani%')");
+      else if (tf === "shatabdi") where.push("((LOWER(t.type) LIKE '%sht%' OR LOWER(t.name) LIKE '%shatabdi%') AND LOWER(t.name) NOT LIKE '%jan%')");
+      else if (tf === "jan shatabdi") where.push("(LOWER(t.name) LIKE '%jan%' AND (LOWER(t.name) LIKE '%shatabdi%' OR LOWER(t.type) LIKE '%jsht%'))");
+      else if (tf === "duronto") where.push("(LOWER(t.type) LIKE '%drnt%' OR LOWER(t.name) LIKE '%duronto%')");
+      else if (tf === "garib rath") where.push("(LOWER(t.name) LIKE '%garib%' OR LOWER(t.type) LIKE '%gr%')");
+      else if (tf === "vande bharat") where.push("LOWER(t.name) LIKE '%vande%'");
+      else if (tf === "superfast") where.push("(LOWER(t.type) LIKE '%sf%' OR LOWER(t.type) LIKE '%superfast%')");
+      else if (tf === "express") where.push("LOWER(t.type) LIKE '%exp%'");
+      else { where.push("LOWER(t.type) LIKE ?"); params.push(`%${tf}%`); }
     }
     const whereSql = where.length ? `WHERE ${where.join(" AND ")}` : "";
     const total = db.prepare(`SELECT COUNT(*) AS c FROM trains t ${whereSql}`).get(...params).c;
@@ -254,6 +280,7 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
     const train = findTrain(id);
     if (!train) continue;
     if (cls && cls !== "ALL" && !train.classes.includes(cls)) continue;
+    if (!matchType(train.type, train.name)) continue;
     if (q && !train.number.includes(q) && !train.name.toLowerCase().includes(q.toLowerCase())) continue;
 
     if (f && t) {
@@ -275,7 +302,74 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
   else if (sort === "duration") matched.sort((a, b) => (a.durationMinutes || 0) - (b.durationMinutes || 0));
   else matched.sort((a, b) => a.departure.localeCompare(b.departure));
 
-  return { total: matched.length, items: matched.slice(off, off + lim) };
+  let insights = null;
+  if (matched.length) {
+    const fastest = matched.reduce((a, b) => ((a.durationMinutes || 99999) <= (b.durationMinutes || 99999) ? a : b));
+    const cheapest = matched.reduce((a, b) => ((a.fare || 99999) <= (b.fare || 99999) ? a : b));
+    const avgDurMin = Math.round(matched.reduce((s, x) => s + (x.durationMinutes || 0), 0) / matched.length);
+    insights = {
+      fastestNumber: fastest.number,
+      fastestDuration: fastest.duration,
+      cheapestNumber: cheapest.number,
+      cheapestFare: cheapest.fare,
+      avgDuration: formatDuration(avgDurMin),
+    };
+  }
+
+  return { total: matched.length, items: matched.slice(off, off + lim), insights };
+}
+
+// Station Board (Live Scheduled Arrivals & Departures for ANY of the 8,989 stations)
+export function getStationBoard(codeOrName) {
+  const raw = String(codeOrName || "").trim();
+  if (!raw) return null;
+  let station = db.prepare("SELECT code, name, lat, lng, state, zone FROM stations WHERE UPPER(code) = ?").get(raw.toUpperCase());
+  if (!station) {
+    station = db.prepare("SELECT code, name, lat, lng, state, zone FROM stations WHERE LOWER(name) LIKE ? ORDER BY name ASC LIMIT 1").get(`%${raw.toLowerCase()}%`);
+  }
+  if (!station) return null;
+
+  const rows = db.prepare(`
+    SELECT t.number, t.name, t.type, t.from_station, t.to_station,
+           s.arrival, s.departure, s.platform, s.stop_order,
+           (SELECT MAX(stop_order) FROM train_stops WHERE train_id = t.id) AS max_order
+    FROM train_stops s
+    JOIN trains t ON t.id = s.train_id
+    WHERE UPPER(s.code) = ?
+    ORDER BY
+      CASE WHEN s.departure != 'End' AND s.departure != '—' THEN s.departure ELSE s.arrival END ASC
+    LIMIT 120
+  `).all(station.code.toUpperCase());
+
+  let departures = 0;
+  let arrivals = 0;
+  const entries = rows.map(r => {
+    const isOrigin = r.stop_order === 1 || r.arrival === "Start";
+    const isDest = r.stop_order === r.max_order || r.departure === "End";
+    let direction = "through";
+    if (isOrigin) { direction = "departure"; departures += 1; }
+    else if (isDest) { direction = "arrival"; arrivals += 1; }
+    else { departures += 1; arrivals += 1; }
+
+    return {
+      number: r.number,
+      name: r.name,
+      type: r.type,
+      from: r.from_station,
+      to: r.to_station,
+      arrival: r.arrival,
+      departure: r.departure,
+      time: isDest ? r.arrival : r.departure,
+      platform: r.platform || 1,
+      direction,
+    };
+  });
+
+  return {
+    station,
+    counts: { total: entries.length, departures, arrivals },
+    entries,
+  };
 }
 
 // Fast SQL 1-stop connecting route finder across all 5,208 trains!

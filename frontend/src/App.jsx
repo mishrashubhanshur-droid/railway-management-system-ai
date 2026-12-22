@@ -4,7 +4,7 @@ import {
   CalendarDays, X, Send, ShieldCheck, Route, Radio, BarChart3,
   Filter, SlidersHorizontal, UtensilsCrossed, UserCircle2, LogOut,
   ExternalLink, IndianRupee, Moon, Sun, Star, GitCompareArrows,
-  Armchair, Share2, Command, ArrowRight,
+  Armchair, Share2, Command, ArrowRight, Building2, Zap, TrendingDown, History,
 } from "lucide-react";
 import FareModal from "./components/FareModal.jsx";
 import RouteModal from "./components/RouteModal.jsx";
@@ -14,10 +14,12 @@ import CoachGuideModal from "./components/CoachGuideModal.jsx";
 import CompareModal from "./components/CompareModal.jsx";
 import CommandPalette from "./components/CommandPalette.jsx";
 import LiveStatusView from "./components/LiveStatusView.jsx";
+import StationBoardView from "./components/StationBoardView.jsx";
 import DashboardView from "./components/DashboardView.jsx";
 import { COPY } from "./i18n.js";
 
 const API = "/api";
+const TRAIN_CATEGORIES = ["All", "Rajdhani", "Shatabdi", "Jan Shatabdi", "Duronto", "Garib Rath", "Vande Bharat", "Superfast", "Express"];
 const IRCTC_URL = "https://www.irctc.co.in/nget/train-search";
 const money = n => `~₹${Number(n).toLocaleString("en-IN")}`;
 const localDate = () => {
@@ -65,7 +67,13 @@ export default function App() {
   const [to, setTo] = useState(init.to);
   const [date, setDate] = useState(init.date);
   const [classFilter, setClassFilter] = useState("ALL");
+  const [typeFilter, setTypeFilter] = useState("All");
   const [sortBy, setSortBy] = useState("departure");
+  const [insights, setInsights] = useState(null);
+  const [stationBoardCode, setStationBoardCode] = useState("NDLS");
+  const [recentSearches, setRecentSearches] = useState(() => {
+    try { return JSON.parse(localStorage.getItem("railmitra_recent") || "[]"); } catch { return []; }
+  });
   const [stations, setStations] = useState([]);
   const [totalStationsCount, setTotalStationsCount] = useState(8989);
   const [totalTrainsCount, setTotalTrainsCount] = useState(5208);
@@ -116,6 +124,10 @@ export default function App() {
   useEffect(() => {
     localStorage.setItem("railmitra_favs", JSON.stringify(favorites));
   }, [favorites]);
+
+  useEffect(() => {
+    localStorage.setItem("railmitra_recent", JSON.stringify(recentSearches));
+  }, [recentSearches]);
 
   // Global Ctrl+K / Cmd+K shortcut for Command Palette
   useEffect(() => {
@@ -190,6 +202,7 @@ export default function App() {
     const toVal = overrides.to !== undefined ? overrides.to : to;
     const d = overrides.date !== undefined ? overrides.date : date;
     const cls = overrides.classFilter !== undefined ? overrides.classFilter : classFilter;
+    const tf = overrides.typeFilter !== undefined ? overrides.typeFilter : typeFilter;
     const srt = overrides.sortBy !== undefined ? overrides.sortBy : sortBy;
     const qVal = overrides.nameQuery !== undefined ? overrides.nameQuery : nameQuery;
     const append = Boolean(overrides.append);
@@ -197,7 +210,7 @@ export default function App() {
 
     setLoading(true);
     setNotice("");
-    if (!append) setConnecting([]);
+    if (!append) { setConnecting([]); setInsights(null); }
     syncUrl("search", f.trim(), toVal.trim(), d, "");
     try {
       const q = new URLSearchParams({ date: d, sort: srt, limit: "25", offset: String(offset) });
@@ -205,13 +218,21 @@ export default function App() {
       if (toVal.trim()) q.set("to", toVal.trim());
       if (qVal.trim()) q.set("q", qVal.trim());
       if (cls && cls !== "ALL") q.set("class", cls);
+      if (tf && tf !== "All") q.set("type", tf);
       const r = await fetch(`${API}/trains?${q}`);
       const data = await r.json();
       if (!r.ok) throw new Error(data.message || "Search failed");
       setTrains(prev => (append ? [...prev, ...(data.data || [])] : (data.data || [])));
       setTotalMatched(data.total ?? data.count ?? 0);
       setHasMore(Boolean(data.hasMore));
-      if (!append) setConnecting(data.connecting || []);
+      if (!append) {
+        setConnecting(data.connecting || []);
+        setInsights(data.insights || null);
+        if (f.trim() && toVal.trim()) {
+          const key = `${f.trim()}→${toVal.trim()}`.toLowerCase();
+          setRecentSearches(prev => [{ from: f.trim(), to: toVal.trim() }, ...prev.filter(x => `${x.from}→${x.to}`.toLowerCase() !== key)].slice(0, 4));
+        }
+      }
       if (!append && !data.data.length && !(data.connecting?.length)) {
         showNotice("No direct or 1-stop routes matched. Try clearing filters or checking station spelling/code.", "warn");
       }
@@ -256,8 +277,14 @@ export default function App() {
     setTo("");
     setNameQuery("");
     setClassFilter("ALL");
+    setTypeFilter("All");
     setSortBy("departure");
-    searchTrains(null, { from: "", to: "", nameQuery: "", classFilter: "ALL", sortBy: "departure" });
+    searchTrains(null, { from: "", to: "", nameQuery: "", classFilter: "ALL", typeFilter: "All", sortBy: "departure" });
+  }
+
+  function openStationBoard(code) {
+    setStationBoardCode(code);
+    setActiveTab("station");
   }
 
   function toggleFavoriteCurrent() {
@@ -328,6 +355,9 @@ export default function App() {
           <button className={activeTab === "live" ? "active" : ""} onClick={() => { setActiveTab("live"); syncUrl("live", from, to, date, trackTrainId); }}>
             <Radio size={14} /> {tCopy.navLive}
           </button>
+          <button className={activeTab === "station" ? "active" : ""} onClick={() => setActiveTab("station")}>
+            <Building2 size={14} /> Station Board
+          </button>
           <button className={activeTab === "dashboard" ? "active" : ""} onClick={() => setActiveTab("dashboard")}>
             <BarChart3 size={14} /> {tCopy.navOverview}
           </button>
@@ -362,6 +392,7 @@ export default function App() {
       <div className="mobile-nav no-print">
         <button className={activeTab === "search" ? "active" : ""} onClick={() => setActiveTab("search")}>{tCopy.navFares}</button>
         <button className={activeTab === "live" ? "active" : ""} onClick={() => setActiveTab("live")}>{tCopy.navLive}</button>
+        <button className={activeTab === "station" ? "active" : ""} onClick={() => setActiveTab("station")}>Board</button>
         <button className={activeTab === "dashboard" ? "active" : ""} onClick={() => setActiveTab("dashboard")}>{tCopy.navOverview}</button>
       </div>
 
@@ -443,6 +474,16 @@ export default function App() {
               </datalist>
 
               <div className="quick-routes">
+                {recentSearches.length > 0 && (
+                  <>
+                    <span className="quick-label"><History size={11} style={{ verticalAlign: "middle" }} /> Recent:</span>
+                    {recentSearches.map(r => (
+                      <button key={`rec-${r.from}-${r.to}`} type="button" className="quick-chip recent-chip" onClick={() => applyRoute(r)}>
+                        {r.from} → {r.to}
+                      </button>
+                    ))}
+                  </>
+                )}
                 {favorites.length > 0 && (
                   <>
                     <span className="quick-label"><Star size={11} style={{ verticalAlign: "middle" }} /> {tCopy.favorites}</span>
@@ -503,6 +544,36 @@ export default function App() {
                   </span>
                 </div>
               </div>
+
+              <div className="category-pill-strip">
+                {TRAIN_CATEGORIES.map(cat => (
+                  <button
+                    key={cat}
+                    type="button"
+                    className={`pill-btn ${typeFilter === cat ? "active" : ""}`}
+                    onClick={() => {
+                      setTypeFilter(cat);
+                      searchTrains(null, { typeFilter: cat });
+                    }}
+                  >
+                    {cat}
+                  </button>
+                ))}
+              </div>
+
+              {insights && !loading && (
+                <div className="insights-strip">
+                  <button type="button" className="insight-pill" onClick={() => { setSortBy("duration"); searchTrains(null, { sortBy: "duration" }); }}>
+                    <Zap size={13} /> Fastest: <strong>#{insights.fastestNumber}</strong> ({insights.fastestDuration})
+                  </button>
+                  <button type="button" className="insight-pill" onClick={() => { setSortBy("fare"); searchTrains(null, { sortBy: "fare" }); }}>
+                    <TrendingDown size={13} /> Lowest: <strong>#{insights.cheapestNumber}</strong> ({money(insights.cheapestFare)})
+                  </button>
+                  <div className="insight-pill static">
+                    <Clock3 size={13} /> Avg duration: <strong>{insights.avgDuration}</strong>
+                  </div>
+                </div>
+              )}
 
               {loading && (
                 <div className="train-list">
@@ -640,6 +711,15 @@ export default function App() {
           />
         )}
 
+        {activeTab === "station" && (
+          <StationBoardView
+            initialCode={stationBoardCode}
+            theme={theme}
+            onTrackTrain={num => { setTrackTrainId(String(num)); setActiveTab("live"); syncUrl("live", from, to, date, String(num)); }}
+            onJumpRoute={(f, t) => { applyRoute({ from: f, to: t }); }}
+          />
+        )}
+
         {activeTab === "dashboard" && (
           <DashboardView
             refreshKey={refreshKey}
@@ -673,7 +753,7 @@ export default function App() {
 
       {authOpen && <AuthModal onClose={() => setAuthOpen(false)} onAuthenticated={handleAuthenticated} />}
       {fareTarget && <FareModal train={fareTarget.train} classCode={fareTarget.classCode} onClose={() => setFareTarget(null)} />}
-      {routeTrain && <RouteModal train={routeTrain} onClose={() => setRouteTrain(null)} />}
+      {routeTrain && <RouteModal train={routeTrain} onClose={() => setRouteTrain(null)} onOpenStation={openStationBoard} />}
       {liveTrain && <LiveStatusModal train={liveTrain} date={date} theme={theme} onClose={() => setLiveTrain(null)} />}
       {coachOpen && <CoachGuideModal train={coachTrain} onClose={() => setCoachOpen(false)} />}
       {compareOpen && <CompareModal trains={compareTrains} onClose={() => setCompareOpen(false)} />}

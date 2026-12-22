@@ -152,6 +152,7 @@ const trainCount = db.prepare("SELECT COUNT(*) AS c FROM trains").get().c;
 
 const stationsFile = path.join(here, "data/stationsCompact.json");
 const trainsFile = path.join(here, "data/trainsCompact.json");
+const stopsFile = path.join(here, "data/stopsCompact.json");
 
 if (stationCount < 100 && fs.existsSync(stationsFile)) {
   const rawStations = JSON.parse(fs.readFileSync(stationsFile, "utf8"));
@@ -268,6 +269,52 @@ if (trainCount < 1000) {
     }
   });
   tx();
+}
+
+// Enrich major DataMeet trains with real intermediate stops from stopsCompact.json (479 trains, 9,695 real stops)
+const stopsTotalCount = db.prepare("SELECT COUNT(*) AS c FROM train_stops").get().c;
+if (stopsTotalCount < 15000 && fs.existsSync(stopsFile)) {
+  const stopsMap = JSON.parse(fs.readFileSync(stopsFile, "utf8"));
+  const curatedNums = new Set(curatedTrains.map(t => t.number));
+  const findByNum = db.prepare("SELECT id, distance_km FROM trains WHERE number = ?");
+  const deleteStops = db.prepare("DELETE FROM train_stops WHERE train_id = ?");
+  const insertStop = db.prepare(`
+    INSERT INTO train_stops (
+      train_id, stop_order, station, code, arrival, departure,
+      halt, distance_km, day, platform
+    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `);
+
+  const enrichTx = db.transaction(() => {
+    for (const [num, stopList] of Object.entries(stopsMap)) {
+      if (curatedNums.has(num) || !Array.isArray(stopList) || stopList.length < 3) continue;
+      const tr = findByNum.get(num);
+      if (!tr) continue;
+      const totalKm = Math.max(10, Number(tr.distance_km || 500));
+      deleteStops.run(tr.id);
+      stopList.forEach(([code, stationName, arr, dep, day], idx) => {
+        const km = Math.round((totalKm * idx) / (stopList.length - 1));
+        const isFirst = idx === 0;
+        const isLast = idx === stopList.length - 1;
+        let halt = "—";
+        if (!isFirst && !isLast && arr && dep && arr !== "Start" && dep !== "End") {
+          const [ah, am] = arr.split(":").map(Number);
+          const [dh, dm] = dep.split(":").map(Number);
+          if (![ah, am, dh, dm].some(Number.isNaN)) {
+            const diff = (dh * 60 + dm) - (ah * 60 + am);
+            if (diff > 0 && diff < 120) halt = `${diff}m`;
+          }
+        }
+        insertStop.run(
+          tr.id, idx + 1, stationName, code,
+          isFirst ? "Start" : arr,
+          isLast ? "End" : dep,
+          halt, km, Number(day || 1), 1
+        );
+      });
+    }
+  });
+  enrichTx();
 }
 
 export default db;
