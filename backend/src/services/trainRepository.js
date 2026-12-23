@@ -722,3 +722,144 @@ export function deleteTrainRecord(idOrNumber) {
   db.prepare("DELETE FROM trains WHERE id = ?").run(existing.id);
   return true;
 }
+
+export function countStops() {
+  return db.prepare("SELECT COUNT(*) AS c FROM train_stops").get().c;
+}
+
+// Compute real-time timetable-based [lat, lng] positions for active trains across India right now.
+export function getAllIndiaLiveFleet({ limit = 150, type = "all" } = {}) {
+  const now = new Date();
+  // Use IST (UTC+5:30) so Vercel US servers match Indian Railways timetables accurately!
+  const istOffsetMs = (5 * 60 + 30) * 60 * 1000;
+  const ist = new Date(now.getTime() + istOffsetMs);
+  const nowMinOfDay = ist.getUTCHours() * 60 + ist.getUTCMinutes();
+  const lim = Math.max(10, Math.min(300, Number(limit) || 150));
+  const tf = String(type || "all").trim().toLowerCase();
+
+  const where = ["t.distance_km >= 180"];
+  const params = [];
+  if (tf && tf !== "all") {
+    if (tf === "rajdhani") where.push("(LOWER(t.type) LIKE '%raj%' OR LOWER(t.name) LIKE '%rajdhani%')");
+    else if (tf === "shatabdi") where.push("(LOWER(t.type) LIKE '%sht%' OR LOWER(t.name) LIKE '%shatabdi%')");
+    else if (tf === "vande bharat") where.push("LOWER(t.name) LIKE '%vande%'");
+    else if (tf === "duronto") where.push("(LOWER(t.type) LIKE '%drnt%' OR LOWER(t.name) LIKE '%duronto%')");
+    else if (tf === "garib rath") where.push("(LOWER(t.name) LIKE '%garib%' OR LOWER(t.type) LIKE '%gr%')");
+    else if (tf === "superfast") where.push("(LOWER(t.type) LIKE '%sf%' OR LOWER(t.type) LIKE '%superfast%')");
+    else if (tf === "express") where.push("LOWER(t.type) LIKE '%exp%'");
+  }
+
+  // Prioritize iconic long-distance & premium trains first for a clean map
+  const rows = db.prepare(`
+    SELECT t.*
+    FROM trains t
+    WHERE ${where.join(" AND ")}
+    ORDER BY
+      CASE
+        WHEN LOWER(t.name) LIKE '%rajdhani%' OR LOWER(t.name) LIKE '%vande%' OR LOWER(t.name) LIKE '%shatabdi%' THEN 0
+        WHEN LOWER(t.name) LIKE '%duronto%' OR LOWER(t.name) LIKE '%garib%' THEN 1
+        WHEN LOWER(t.type) LIKE '%sf%' OR LOWER(t.type) LIKE '%superfast%' THEN 2
+        ELSE 3
+      END,
+      t.distance_km DESC
+    LIMIT 600
+  `).all(...params);
+
+  const liveTrains = [];
+  for (const row of rows) {
+    if (liveTrains.length >= lim) break;
+    const stops = stmtStops.all(row.id);
+    if (stops.length < 2) continue;
+
+    // Resolve coordinates for stops
+    const first = stops[0];
+    const last = stops[stops.length - 1];
+    const startMin = toMinutes(first.departure === "End" ? first.arrival : first.departure, 1);
+    const endMin = toMinutes(last.arrival === "Start" ? last.departure : last.arrival, Math.max(1, last.day));
+    if (startMin === null || endMin === null) continue;
+
+    const totalDur = Math.max(30, endMin > startMin ? endMin - startMin : (row.duration_minutes || 600));
+    // Daily running trains wrap across midnight smoothly in IST
+    const elapsedToday = ((nowMinOfDay - (startMin % 1440)) + 1440) % 1440;
+    let activeElapsed = null;
+    if (elapsedToday < totalDur) {
+      activeElapsed = elapsedToday;
+    } else if (totalDur > 1440 && elapsedToday + 1440 < totalDur) {
+      activeElapsed = elapsedToday + 1440;
+    }
+    if (activeElapsed === null) continue;
+
+    const ratio = Math.max(0.02, Math.min(0.98, activeElapsed / totalDur));
+    const currentAbsMin = startMin + activeElapsed;
+
+    let fromIdx = 0;
+    for (let i = 0; i < stops.length - 1; i += 1) {
+      const sStart = toMinutes(stops[i].departure === "End" ? stops[i].arrival : stops[i].departure, stops[i].day) ?? (startMin + (totalDur * i) / (stops.length - 1));
+      const sEnd = toMinutes(stops[i + 1].arrival === "Start" ? stops[i + 1].departure : stops[i + 1].arrival, stops[i + 1].day) ?? (startMin + (totalDur * (i + 1)) / (stops.length - 1));
+      if (currentAbsMin >= sStart && currentAbsMin <= sEnd) { fromIdx = i; break; }
+      if (currentAbsMin > sEnd) fromIdx = i;
+    }
+    const toIdx = Math.min(stops.length - 1, fromIdx + 1);
+    const a = stops[fromIdx];
+    const b = stops[toIdx];
+    const aCoords = resolveCoords(a.code);
+    const bCoords = resolveCoords(b.code);
+    if (!aCoords || !bCoords) continue;
+
+    const segStart = toMinutes(a.departure === "End" ? a.arrival : a.departure, a.day) ?? (startMin + (totalDur * fromIdx) / (stops.length - 1));
+    const segEnd = toMinutes(b.arrival === "Start" ? b.departure : b.arrival, b.day) ?? (startMin + (totalDur * toIdx) / (stops.length - 1));
+    const segDur = Math.max(1, segEnd - segStart);
+    const segRatio = Math.max(0, Math.min(1, (currentAbsMin - segStart) / segDur));
+    const lat = Number((aCoords[0] + (bCoords[0] - aCoords[0]) * segRatio).toFixed(4));
+    const lng = Number((aCoords[1] + (bCoords[1] - aCoords[1]) * segRatio).toFixed(4));
+    const segDist = Math.max(0, b.distance_km - a.distance_km);
+    const speedKmh = Math.min(130, Math.max(25, Math.round((segDist / segDur) * 60)));
+
+    let category = "express";
+    const hn = `${row.type} ${row.name}`.toLowerCase();
+    if (/raj|vande|shatabdi|sht/.test(hn)) category = "premium";
+    else if (/dur|garib/.test(hn)) category = "special";
+    else if (/sf|superfast/.test(hn)) category = "superfast";
+
+    liveTrains.push({
+      id: row.id,
+      number: row.number,
+      name: row.name,
+      type: row.type,
+      category,
+      from: row.from_station,
+      to: row.to_station,
+      currentStation: a.station,
+      currentCode: a.code,
+      nextStation: b.station,
+      nextCode: b.code,
+      lat,
+      lng,
+      progressPercent: Math.round(ratio * 100),
+      speedKmh,
+      distanceKm: row.distance_km,
+    });
+  }
+
+  // Also return major junction stations with coordinates & active train counts
+  const hubCodes = [
+    "NDLS", "HWH", "PNBE", "CNB", "BCT", "CSTM", "MAS", "SBC", "HYB", "SC",
+    "BPL", "NGP", "JP", "ADI", "PUNE", "LKO", "BSB", "ALD", "MGS", "GHY",
+    "BBS", "VSKP", "BZA", "ASR", "KOTA", "BRC", "ST", "JBP", "GAYA", "DHN",
+    "NJP", "JAT", "TVC", "ERS", "MYS", "PURI", "LTT", "BDTS", "NZM", "ANVT",
+  ];
+  const ph = hubCodes.map(() => "?").join(",");
+  const hubs = db.prepare(`
+    SELECT s.code, s.name, s.lat, s.lng, s.state, s.zone,
+           (SELECT COUNT(DISTINCT ts.train_id) FROM train_stops ts WHERE UPPER(ts.code) = UPPER(s.code)) AS trainCount
+    FROM stations s
+    WHERE UPPER(s.code) IN (${ph}) AND s.lat IS NOT NULL AND s.lng IS NOT NULL
+  `).all(...hubCodes);
+
+  return {
+    checkedAtIST: `${String(ist.getUTCHours()).padStart(2, "0")}:${String(ist.getUTCMinutes()).padStart(2, "0")} IST`,
+    totalActive: liveTrains.length,
+    trains: liveTrains,
+    hubs,
+  };
+}

@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import { CLASS_META, trains as curatedTrains } from "./data/trains.js";
 
@@ -152,7 +153,7 @@ const trainCount = db.prepare("SELECT COUNT(*) AS c FROM trains").get().c;
 
 const stationsFile = path.join(here, "data/stationsCompact.json");
 const trainsFile = path.join(here, "data/trainsCompact.json");
-const stopsFile = path.join(here, "data/stopsCompact.json");
+const stopsAllFile = path.join(here, "data/stopsAll.json.gz");
 
 if (stationCount < 100 && fs.existsSync(stationsFile)) {
   const rawStations = JSON.parse(fs.readFileSync(stationsFile, "utf8"));
@@ -271,11 +272,14 @@ if (trainCount < 1000) {
   tx();
 }
 
-// Enrich major DataMeet trains with real intermediate stops from stopsCompact.json (479 trains, 9,695 real stops)
+// Enrich ALL 5,208 DataMeet trains with real intermediate stops from stopsAll.json.gz (75,281 real stops, 454 KB)
 const stopsTotalCount = db.prepare("SELECT COUNT(*) AS c FROM train_stops").get().c;
-if (stopsTotalCount < 15000 && fs.existsSync(stopsFile)) {
-  const stopsMap = JSON.parse(fs.readFileSync(stopsFile, "utf8"));
+if (stopsTotalCount < 50000 && fs.existsSync(stopsAllFile)) {
+  const stopsMap = JSON.parse(zlib.gunzipSync(fs.readFileSync(stopsAllFile)).toString("utf8"));
   const curatedNums = new Set(curatedTrains.map(t => t.number));
+  const stationNameMap = new Map(
+    db.prepare("SELECT code, name FROM stations").all().map(r => [r.code.toUpperCase(), r.name])
+  );
   const findByNum = db.prepare("SELECT id, distance_km FROM trains WHERE number = ?");
   const deleteStops = db.prepare("DELETE FROM train_stops WHERE train_id = ?");
   const insertStop = db.prepare(`
@@ -285,19 +289,24 @@ if (stopsTotalCount < 15000 && fs.existsSync(stopsFile)) {
     ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `);
 
+  db.pragma("synchronous = OFF");
   const enrichTx = db.transaction(() => {
     for (const [num, stopList] of Object.entries(stopsMap)) {
-      if (curatedNums.has(num) || !Array.isArray(stopList) || stopList.length < 3) continue;
+      if (curatedNums.has(num) || !Array.isArray(stopList) || stopList.length < 2) continue;
       const tr = findByNum.get(num);
       if (!tr) continue;
       const totalKm = Math.max(10, Number(tr.distance_km || 500));
       deleteStops.run(tr.id);
-      stopList.forEach(([code, stationName, arr, dep, day], idx) => {
+      stopList.forEach(([code, arr, dep, day], idx) => {
+        const upCode = String(code || "").toUpperCase();
+        const stationName = stationNameMap.get(upCode) || upCode;
         const km = Math.round((totalKm * idx) / (stopList.length - 1));
         const isFirst = idx === 0;
         const isLast = idx === stopList.length - 1;
+        const arrVal = isFirst ? "Start" : (arr || dep || "—");
+        const depVal = isLast ? "End" : (dep || arr || "—");
         let halt = "—";
-        if (!isFirst && !isLast && arr && dep && arr !== "Start" && dep !== "End") {
+        if (!isFirst && !isLast && arr && dep) {
           const [ah, am] = arr.split(":").map(Number);
           const [dh, dm] = dep.split(":").map(Number);
           if (![ah, am, dh, dm].some(Number.isNaN)) {
@@ -305,16 +314,12 @@ if (stopsTotalCount < 15000 && fs.existsSync(stopsFile)) {
             if (diff > 0 && diff < 120) halt = `${diff}m`;
           }
         }
-        insertStop.run(
-          tr.id, idx + 1, stationName, code,
-          isFirst ? "Start" : arr,
-          isLast ? "End" : dep,
-          halt, km, Number(day || 1), 1
-        );
+        insertStop.run(tr.id, idx + 1, stationName, upCode, arrVal, depVal, halt, km, Number(day || 1), 1);
       });
     }
   });
   enrichTx();
+  db.pragma("synchronous = NORMAL");
 }
 
 export default db;

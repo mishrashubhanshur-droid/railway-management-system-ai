@@ -776,6 +776,7 @@ export default function App() {
             initialTrainId={trackTrainId}
             theme={theme}
             onTrackChange={id => { setTrackTrainId(id); syncUrl("live", from, to, date, id); }}
+            onOpenStation={openStationBoard}
           />
         )}
 

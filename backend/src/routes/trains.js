@@ -1,10 +1,12 @@
 import { Router } from "express";
 import { CLASS_META } from "../data/trains.js";
 import {
+  countStops,
   createTrainRecord,
   deleteTrainRecord,
   findConnectingRoutes,
   findTrain,
+  getAllIndiaLiveFleet,
   getStationBoard,
   searchStations,
   searchTrainsPaged,
@@ -74,6 +76,13 @@ router.get("/meta/stations", (req, res) => {
   const limit = Number(req.query.limit || 25);
   const rows = searchStations(q, limit);
   res.json({ success: true, count: rows.length, data: rows.map(r => r.name), items: rows, classes: CLASS_META });
+});
+
+router.get("/live/fleet", (req, res) => {
+  const limit = Number(req.query.limit || 150);
+  const type = String(req.query.type || "all").trim();
+  const data = getAllIndiaLiveFleet({ limit, type });
+  res.json({ success: true, source: "RailMitra All-India Timetable Engine", totalStopsInDb: countStops(), data });
 });
 
 router.get("/station/:code/board", (req, res) => {
