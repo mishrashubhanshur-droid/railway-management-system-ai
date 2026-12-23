@@ -86,14 +86,16 @@ if (!trainCols.has("from_code")) db.exec("ALTER TABLE trains ADD COLUMN from_cod
 if (!trainCols.has("to_code")) db.exec("ALTER TABLE trains ADD COLUMN to_code TEXT NOT NULL DEFAULT ''");
 if (!trainCols.has("distance_km")) db.exec("ALTER TABLE trains ADD COLUMN distance_km INTEGER NOT NULL DEFAULT 0");
 
+const stCols = new Set(db.prepare("PRAGMA table_info(stations)").all().map(c => c.name));
+if (!stCols.has("train_count")) db.exec("ALTER TABLE stations ADD COLUMN train_count INTEGER NOT NULL DEFAULT 0");
+
 db.exec(`
-  CREATE INDEX IF NOT EXISTS idx_stations_name ON stations(name);
+  CREATE INDEX IF NOT EXISTS idx_stations_name ON stations(name COLLATE NOCASE);
+  CREATE INDEX IF NOT EXISTS idx_stations_train_count ON stations(train_count DESC);
   CREATE INDEX IF NOT EXISTS idx_trains_from_to ON trains(from_code, to_code);
   CREATE INDEX IF NOT EXISTS idx_trains_from_name ON trains(from_station);
   CREATE INDEX IF NOT EXISTS idx_trains_to_name ON trains(to_station);
   CREATE INDEX IF NOT EXISTS idx_trains_type ON trains(type);
-  CREATE INDEX IF NOT EXISTS idx_train_stops_train_id ON train_stops(train_id, stop_order);
-  CREATE INDEX IF NOT EXISTS idx_train_stops_code ON train_stops(code);
   CREATE INDEX IF NOT EXISTS idx_train_classes_train_id ON train_classes(train_id);
   CREATE INDEX IF NOT EXISTS idx_train_classes_code ON train_classes(class_code);
 `);
@@ -272,16 +274,15 @@ if (trainCount < 1000) {
   tx();
 }
 
-// Enrich ALL 5,208 DataMeet trains with real intermediate stops from stopsAll.json.gz (75,281 real stops, 454 KB)
+// Enrich ALL 5,208 DataMeet trains with ALL 417,080 real stops from stopsAll.json.gz (2.35 MB gz)
 const stopsTotalCount = db.prepare("SELECT COUNT(*) AS c FROM train_stops").get().c;
-if (stopsTotalCount < 50000 && fs.existsSync(stopsAllFile)) {
+if (stopsTotalCount < 300000 && fs.existsSync(stopsAllFile)) {
   const stopsMap = JSON.parse(zlib.gunzipSync(fs.readFileSync(stopsAllFile)).toString("utf8"));
   const curatedNums = new Set(curatedTrains.map(t => t.number));
   const stationNameMap = new Map(
     db.prepare("SELECT code, name FROM stations").all().map(r => [r.code.toUpperCase(), r.name])
   );
   const findByNum = db.prepare("SELECT id, distance_km FROM trains WHERE number = ?");
-  const deleteStops = db.prepare("DELETE FROM train_stops WHERE train_id = ?");
   const insertStop = db.prepare(`
     INSERT INTO train_stops (
       train_id, stop_order, station, code, arrival, departure,
@@ -290,36 +291,70 @@ if (stopsTotalCount < 50000 && fs.existsSync(stopsAllFile)) {
   `);
 
   db.pragma("synchronous = OFF");
+  db.pragma("journal_mode = MEMORY");
+  db.exec("DROP INDEX IF EXISTS idx_train_stops_train_id");
+  db.exec("DROP INDEX IF EXISTS idx_train_stops_code");
+  db.exec("DROP INDEX IF EXISTS idx_stops_code_nocase");
+
   const enrichTx = db.transaction(() => {
+    const deleteNonCurated = db.prepare(`
+      DELETE FROM train_stops
+      WHERE train_id NOT IN (${curatedTrains.map(() => "?").join(",")})
+    `);
+    deleteNonCurated.run(...curatedTrains.map(t => t.id));
+
     for (const [num, stopList] of Object.entries(stopsMap)) {
       if (curatedNums.has(num) || !Array.isArray(stopList) || stopList.length < 2) continue;
       const tr = findByNum.get(num);
       if (!tr) continue;
       const totalKm = Math.max(10, Number(tr.distance_km || 500));
-      deleteStops.run(tr.id);
-      stopList.forEach(([code, arr, dep, day], idx) => {
+      const denom = Math.max(1, stopList.length - 1);
+      for (let idx = 0; idx < stopList.length; idx += 1) {
+        const [code, arr, dep, day] = stopList[idx];
         const upCode = String(code || "").toUpperCase();
         const stationName = stationNameMap.get(upCode) || upCode;
-        const km = Math.round((totalKm * idx) / (stopList.length - 1));
+        const km = Math.round((totalKm * idx) / denom);
         const isFirst = idx === 0;
         const isLast = idx === stopList.length - 1;
         const arrVal = isFirst ? "Start" : (arr || dep || "—");
         const depVal = isLast ? "End" : (dep || arr || "—");
         let halt = "—";
         if (!isFirst && !isLast && arr && dep) {
-          const [ah, am] = arr.split(":").map(Number);
-          const [dh, dm] = dep.split(":").map(Number);
+          const ah = Number(arr.slice(0, 2));
+          const am = Number(arr.slice(3, 5));
+          const dh = Number(dep.slice(0, 2));
+          const dm = Number(dep.slice(3, 5));
           if (![ah, am, dh, dm].some(Number.isNaN)) {
             const diff = (dh * 60 + dm) - (ah * 60 + am);
             if (diff > 0 && diff < 120) halt = `${diff}m`;
           }
         }
         insertStop.run(tr.id, idx + 1, stationName, upCode, arrVal, depVal, halt, km, Number(day || 1), 1);
-      });
+      }
     }
   });
   enrichTx();
+
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_train_stops_train_id ON train_stops(train_id, stop_order);
+    CREATE INDEX IF NOT EXISTS idx_stops_code_nocase ON train_stops(code COLLATE NOCASE);
+  `);
+
+  // Precompute station busyness count for instant smart autocomplete sorting
+  db.exec("UPDATE stations SET train_count = 0");
+  const counts = db.prepare("SELECT UPPER(code) AS code, COUNT(DISTINCT train_id) AS c FROM train_stops GROUP BY UPPER(code)").all();
+  const updSt = db.prepare("UPDATE stations SET train_count = ? WHERE UPPER(code) = ?");
+  const countTx = db.transaction(() => {
+    for (const r of counts) updSt.run(r.c, r.code);
+  });
+  countTx();
+  db.pragma("journal_mode = WAL");
   db.pragma("synchronous = NORMAL");
+} else {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_train_stops_train_id ON train_stops(train_id, stop_order);
+    CREATE INDEX IF NOT EXISTS idx_stops_code_nocase ON train_stops(code COLLATE NOCASE);
+  `);
 }
 
 export default db;

@@ -145,7 +145,7 @@ export default function StationBoardView({ initialCode = "NDLS", theme, onTrackT
                   <MapPin size={13} />
                   <strong>{s.name}</strong>
                   <span className="wimt-code">{s.code}</span>
-                  <small>{[s.state, s.zone].filter(Boolean).join(" · ")}</small>
+                  <small>{[s.train_count > 0 ? `${s.train_count} trains` : "", s.state, s.zone].filter(Boolean).join(" · ")}</small>
                 </button>
               ))}
             </div>

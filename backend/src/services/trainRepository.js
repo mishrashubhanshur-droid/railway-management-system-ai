@@ -117,24 +117,155 @@ export function countStations() {
   return db.prepare("SELECT COUNT(*) AS c FROM stations").get().c;
 }
 
+const AUTOCOMPLETE_ALIASES = {
+  prayagraj: ["ALD", "PCOI", "PRG"],
+  allahabad: ["ALD", "PCOI", "PRG"],
+  pryj: ["ALD", "PCOI", "PRG"],
+  ddu: ["MGS"],
+  mughalsarai: ["MGS"],
+  banaras: ["BSB", "MUV", "BCY"],
+  benares: ["BSB", "MUV", "BCY"],
+  bsbs: ["MUV", "BSB"],
+  kashi: ["BSB", "KEI"],
+  varnasi: ["BSB", "MUV", "BCY"],
+  blr: ["SBC", "YPR", "KJM"],
+  bengaluru: ["SBC", "YPR", "KJM"],
+  bangalore: ["SBC", "YPR", "KJM"],
+  hyd: ["HYB", "SC", "KCG"],
+  hyderabad: ["HYB", "SC", "KCG"],
+  secunderabad: ["SC"],
+  mmct: ["BCT"],
+  csmt: ["CSTM"],
+  vglj: ["JHS"],
+  delhi: ["NDLS", "NZM", "DLI", "ANVT", "DEE"],
+  dehli: ["NDLS", "NZM", "DLI", "ANVT", "DEE"],
+  mumbai: ["CSTM", "BCT", "LTT", "BDTS", "DR"],
+  bombay: ["CSTM", "BCT", "LTT", "BDTS", "DR"],
+  bom: ["CSTM", "BCT", "LTT", "BDTS", "DR"],
+  kolkata: ["HWH", "SDAH", "KOAA", "SHM"],
+  calcutta: ["HWH", "SDAH", "KOAA", "SHM"],
+  chennai: ["MAS", "MS", "TBM"],
+  madras: ["MAS", "MS", "TBM"],
+  patna: ["PNBE", "RJPB", "DNR", "PNC"],
+  lucknow: ["LKO", "LJN", "ASH"],
+  gorkhpur: ["GKP", "GKC"],
+  knpur: ["CNB"],
+  ahemdabad: ["ADI"],
+};
+
+let majorStationsCache = null;
+function getMajorStationsForFuzzy() {
+  if (!majorStationsCache) {
+    majorStationsCache = db.prepare(
+      "SELECT code, name, lat, lng, state, zone, train_count FROM stations WHERE train_count >= 5 AND UPPER(name) != UPPER(code) ORDER BY train_count DESC LIMIT 1200"
+    ).all();
+  }
+  return majorStationsCache;
+}
+
+function editDistance(a, b) {
+  const m = a.length, n = b.length;
+  if (Math.abs(m - n) > 3) return 99;
+  const dp = Array.from({ length: m + 1 }, (_, i) => [i, ...Array(n).fill(0)]);
+  for (let j = 1; j <= n; j += 1) dp[0][j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      dp[i][j] = Math.min(dp[i - 1][j] + 1, dp[i][j - 1] + 1, dp[i - 1][j - 1] + cost);
+    }
+  }
+  return dp[m][n];
+}
+
 export function searchStations(q = "", limit = 25) {
   const term = String(q || "").trim();
   const lim = Math.max(1, Math.min(100, Number(limit) || 25));
   if (!term) {
-    return db.prepare("SELECT code, name, lat, lng, state, zone FROM stations ORDER BY name ASC LIMIT ?").all(lim);
+    return db.prepare(
+      "SELECT code, name, lat, lng, state, zone, train_count FROM stations WHERE UPPER(name) != UPPER(code) AND name NOT LIKE 'YY-%' ORDER BY train_count DESC, name ASC LIMIT ?"
+    ).all(lim);
   }
+
+  const lower = term.toLowerCase();
   const exact = term.toUpperCase();
+  const results = [];
+  const seen = new Set();
+
+  // 1. Smart alias priority (e.g., Prayagraj -> ALD, DDU -> MGS, Blr -> SBC, Delhi -> NDLS/NZM/DLI)
+  const aliasMatches = AUTOCOMPLETE_ALIASES[lower];
+  if (aliasMatches) {
+    const ph = aliasMatches.map(() => "?").join(",");
+    const aliasRows = db.prepare(
+      `SELECT code, name, lat, lng, state, zone, train_count FROM stations WHERE UPPER(code) IN (${ph}) ORDER BY train_count DESC`
+    ).all(...aliasMatches);
+    for (const r of aliasRows) {
+      if (!seen.has(r.code)) { seen.add(r.code); results.push(r); }
+    }
+  } else {
+    // Prefix alias (e.g. "prayag" -> Prayagraj, "bangal" -> Bangalore)
+    for (const [key, codes] of Object.entries(AUTOCOMPLETE_ALIASES)) {
+      if (lower.length >= 4 && key.startsWith(lower)) {
+        const ph = codes.map(() => "?").join(",");
+        const aliasRows = db.prepare(
+          `SELECT code, name, lat, lng, state, zone, train_count FROM stations WHERE UPPER(code) IN (${ph}) ORDER BY train_count DESC`
+        ).all(...codes);
+        for (const r of aliasRows) {
+          if (!seen.has(r.code)) { seen.add(r.code); results.push(r); }
+        }
+      }
+    }
+  }
+
+  // 2. Indexed SQL search ordered by exact code -> name prefix -> word prefix -> busyness
   const starts = `${term}%`;
+  const wordStart = `% ${term}%`;
   const contains = `%${term}%`;
-  return db.prepare(`
-    SELECT code, name, lat, lng, state, zone
+  const nameFilter = term.length <= 3
+    ? "(name COLLATE NOCASE LIKE ? OR name COLLATE NOCASE LIKE ?)"
+    : "name COLLATE NOCASE LIKE ?";
+  const nameArgs = term.length <= 3 ? [starts, wordStart] : [contains];
+  const rows = db.prepare(`
+    SELECT code, name, lat, lng, state, zone, train_count
     FROM stations
-    WHERE UPPER(code) = ? OR code LIKE ? OR name LIKE ?
+    WHERE (UPPER(code) = ? OR code COLLATE NOCASE LIKE ? OR ${nameFilter})
+      AND UPPER(name) != UPPER(code)
+      AND name NOT LIKE 'YY-%'
     ORDER BY
-      CASE WHEN UPPER(code) = ? THEN 0 WHEN name LIKE ? THEN 1 ELSE 2 END,
+      CASE
+        WHEN UPPER(code) = ? THEN 0
+        WHEN LOWER(name) = ? THEN 1
+        WHEN name COLLATE NOCASE LIKE ? THEN 2
+        WHEN name COLLATE NOCASE LIKE ? THEN 3
+        ELSE 4
+      END,
+      train_count DESC,
       name ASC
     LIMIT ?
-  `).all(exact, starts, contains, exact, starts, lim);
+  `).all(exact, starts, ...nameArgs, exact, lower, starts, wordStart, lim * 2);
+
+  for (const r of rows) {
+    if (!seen.has(r.code)) { seen.add(r.code); results.push(r); }
+    if (results.length >= lim) break;
+  }
+
+  // 3. Typo-tolerant fuzzy fallback (e.g., Gorkhpur -> GORAKHPUR JN, Knpur -> KANPUR CENTRAL)
+  if (results.length < 3 && lower.length >= 4) {
+    const scored = [];
+    for (const s of getMajorStationsForFuzzy()) {
+      if (seen.has(s.code)) continue;
+      const firstWord = s.name.toLowerCase().split(/\s+/)[0];
+      const d = Math.min(editDistance(lower, firstWord), editDistance(lower, s.name.toLowerCase()));
+      const maxAllow = lower.length <= 5 ? 1 : 2;
+      if (d <= maxAllow) scored.push({ s, d });
+    }
+    scored.sort((a, b) => a.d - b.d || b.s.train_count - a.s.train_count);
+    for (const { s } of scored.slice(0, lim - results.length)) {
+      seen.add(s.code);
+      results.push(s);
+    }
+  }
+
+  return results.slice(0, lim);
 }
 
 export function getAllStationsFromDb() {
@@ -220,9 +351,13 @@ function resolveStationCodes(rawInput) {
   const upper = raw.toUpperCase();
   const lower = name.toLowerCase();
 
-  // 0. Bare major city name (e.g. "Delhi", "Mumbai", "Patna") -> all major terminals of that city
+  // 0. Bare major city name or smart alias (e.g. "Delhi", "Mumbai", "Patna", "Prayagraj", "Dehli", "Gorkhpur")
   if (CITY_STATION_GROUPS[lower]) {
     CITY_STATION_GROUPS[lower].forEach(c => expandCodeAliases(c).forEach(x => codes.add(x)));
+    return codes;
+  }
+  if (AUTOCOMPLETE_ALIASES[lower]) {
+    AUTOCOMPLETE_ALIASES[lower].forEach(c => expandCodeAliases(c).forEach(x => codes.add(x)));
     return codes;
   }
 
@@ -412,14 +547,14 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
     const args = [];
     if (codesSet.size > 0) {
       const codeArr = Array.from(codesSet);
-      parts.push(`UPPER(${alias}.code) IN (${codeArr.map(() => "?").join(",")})`);
+      parts.push(`${alias}.code COLLATE NOCASE IN (${codeArr.map(() => "?").join(",")})`);
       args.push(...codeArr);
     }
     if (parsedName && codesSet.size === 0) {
-      parts.push(`LOWER(${alias}.station) LIKE ?`);
+      parts.push(`${alias}.station COLLATE NOCASE LIKE ?`);
       args.push(`%${parsedName}%`);
       if (strippedName && strippedName.length >= 3 && strippedName !== parsedName) {
-        parts.push(`LOWER(${alias}.station) LIKE ?`);
+        parts.push(`${alias}.station COLLATE NOCASE LIKE ?`);
         args.push(`%${strippedName}%`);
       }
     }
@@ -436,6 +571,7 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
       FROM train_stops s1
       JOIN train_stops s2 ON s1.train_id = s2.train_id AND s2.stop_order > s1.stop_order
       WHERE ${c1.sql} AND ${c2.sql}
+      LIMIT 400
     `).all(...c1.args, ...c2.args);
     for (const r of rows) candidateIds.add(r.train_id);
   } else {
@@ -443,7 +579,7 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
     const termName = f ? fromNameParsed : toNameParsed;
     const termStripped = f ? fromStripped : toStripped;
     const c = buildStopCond("s", termCodes, termName, termStripped);
-    const rows = db.prepare(`SELECT DISTINCT s.train_id FROM train_stops s WHERE ${c.sql}`).all(...c.args);
+    const rows = db.prepare(`SELECT DISTINCT s.train_id FROM train_stops s WHERE ${c.sql} LIMIT 400`).all(...c.args);
     for (const r of rows) candidateIds.add(r.train_id);
   }
 
