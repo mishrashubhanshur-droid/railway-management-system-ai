@@ -75,6 +75,9 @@ export default function App() {
     try { return JSON.parse(localStorage.getItem("railmitra_recent") || "[]"); } catch { return []; }
   });
   const [stations, setStations] = useState([]);
+  const [fromSuggest, setFromSuggest] = useState([]);
+  const [toSuggest, setToSuggest] = useState([]);
+  const [activeSuggestField, setActiveSuggestField] = useState(null); // "from" | "to" | null
   const [totalStationsCount, setTotalStationsCount] = useState(8989);
   const [totalTrainsCount, setTotalTrainsCount] = useState(5208);
   const [totalMatched, setTotalMatched] = useState(0);
@@ -187,12 +190,22 @@ export default function App() {
     } catch { /* handled in search */ }
   }
 
-  async function fetchStationSuggestions(term) {
-    if (!term || term.trim().length < 2) return;
+  async function fetchStationSuggestions(term, field) {
+    const clean = String(term || "").trim();
+    if (clean.length < 2) {
+      if (field === "from") setFromSuggest([]);
+      if (field === "to") setToSuggest([]);
+      return;
+    }
     try {
-      const r = await fetch(`${API}/trains/meta/stations?q=${encodeURIComponent(term.trim())}&limit=20`);
+      const r = await fetch(`${API}/trains/meta/stations?q=${encodeURIComponent(clean)}&limit=10`);
       const d = await r.json();
-      if (r.ok) setStations(d.data || []);
+      if (r.ok) {
+        const items = d.items || [];
+        if (field === "from") setFromSuggest(items);
+        if (field === "to") setToSuggest(items);
+        setStations(d.data || []);
+      }
     } catch { /* ignore */ }
   }
 
@@ -442,21 +455,79 @@ export default function App() {
                 </div>
               </div>
               <h2>{tCopy.searchHeading}</h2>
-              <form className="search-form" onSubmit={searchTrains}>
-                <label>
+              <form className="search-form" onSubmit={e => { setActiveSuggestField(null); searchTrains(e); }}>
+                <label className="station-input-label">
                   <span>{tCopy.from}</span>
                   <div className="field">
                     <MapPin size={18} />
-                    <input list="station-list" value={from} onChange={e => { setFrom(e.target.value); fetchStationSuggestions(e.target.value); }} placeholder="Any station or code (e.g. NDLS)" />
+                    <input
+                      autoComplete="off"
+                      value={from}
+                      onFocus={() => { setActiveSuggestField("from"); if (from.trim().length >= 2) fetchStationSuggestions(from, "from"); }}
+                      onBlur={() => setTimeout(() => setActiveSuggestField(f => (f === "from" ? null : f)), 140)}
+                      onChange={e => { setFrom(e.target.value); setActiveSuggestField("from"); fetchStationSuggestions(e.target.value, "from"); }}
+                      placeholder="Station or code (e.g. NDLS)"
+                    />
                   </div>
+                  {activeSuggestField === "from" && fromSuggest.length > 0 && (
+                    <div className="station-suggest-list search-drop">
+                      {fromSuggest.map(s => (
+                        <button
+                          key={s.code}
+                          type="button"
+                          onMouseDown={e => {
+                            e.preventDefault();
+                            const val = `${s.name} (${s.code})`;
+                            setFrom(val);
+                            setFromSuggest([]);
+                            setActiveSuggestField(null);
+                          }}
+                        >
+                          <MapPin size={13} />
+                          <strong>{s.name}</strong>
+                          <span className="wimt-code">{s.code}</span>
+                          <small>{[s.state, s.zone].filter(Boolean).join(" · ")}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </label>
                 <button type="button" className="swap-btn" onClick={() => { setFrom(to); setTo(from); }} aria-label="Swap stations"><ArrowRightLeft size={18} /></button>
-                <label>
+                <label className="station-input-label">
                   <span>{tCopy.to}</span>
                   <div className="field">
                     <MapPin size={18} />
-                    <input list="station-list" value={to} onChange={e => { setTo(e.target.value); fetchStationSuggestions(e.target.value); }} placeholder="Any station or code (e.g. PNBE)" />
+                    <input
+                      autoComplete="off"
+                      value={to}
+                      onFocus={() => { setActiveSuggestField("to"); if (to.trim().length >= 2) fetchStationSuggestions(to, "to"); }}
+                      onBlur={() => setTimeout(() => setActiveSuggestField(f => (f === "to" ? null : f)), 140)}
+                      onChange={e => { setTo(e.target.value); setActiveSuggestField("to"); fetchStationSuggestions(e.target.value, "to"); }}
+                      placeholder="Station or code (e.g. PNBE)"
+                    />
                   </div>
+                  {activeSuggestField === "to" && toSuggest.length > 0 && (
+                    <div className="station-suggest-list search-drop">
+                      {toSuggest.map(s => (
+                        <button
+                          key={s.code}
+                          type="button"
+                          onMouseDown={e => {
+                            e.preventDefault();
+                            const val = `${s.name} (${s.code})`;
+                            setTo(val);
+                            setToSuggest([]);
+                            setActiveSuggestField(null);
+                          }}
+                        >
+                          <MapPin size={13} />
+                          <strong>{s.name}</strong>
+                          <span className="wimt-code">{s.code}</span>
+                          <small>{[s.state, s.zone].filter(Boolean).join(" · ")}</small>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </label>
                 <label>
                   <span>{tCopy.date}</span>
@@ -469,9 +540,6 @@ export default function App() {
                   {loading ? tCopy.searching : tCopy.searchBtn} <Search size={16} />
                 </button>
               </form>
-              <datalist id="station-list">
-                {stations.map(s => <option key={s} value={s} />)}
-              </datalist>
 
               <div className="quick-routes">
                 {recentSearches.length > 0 && (

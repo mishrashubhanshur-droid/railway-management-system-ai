@@ -2061,3 +2061,6 @@ button:active:not(:disabled) { transform: scale(0.98); }
 @media (max-width: 960px) {
   .board-layout { grid-template-columns: 1fr; }
 }
+
+.station-input-label { position: relative; }
+.station-suggest-list.search-drop { top: 100%; margin-top: 5px; min-width: 280px; }

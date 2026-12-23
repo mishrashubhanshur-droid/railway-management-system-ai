@@ -141,14 +141,160 @@ export function getAllStationsFromDb() {
   return searchStations("", 50).map(s => s.name);
 }
 
-function stationMatches(stop, query) {
-  const q = String(query || "").trim().toLowerCase();
+const CODE_ALIAS_GROUPS = [
+  ["MMCT", "BCT"],   // Mumbai Central
+  ["CSMT", "CSTM"],  // Mumbai CSMT / CST
+  ["PRYJ", "ALD"],   // Prayagraj / Allahabad Jn
+  ["DDU", "MGS"],    // Pt DD Upadhyaya / Mughalsarai
+  ["VGLJ", "JHS"],   // Virangana Lakshmibai Jhansi
+  ["BSBS", "MUV"],   // Banaras / Manduadih
+];
+
+const NAME_ALIASES = {
+  "prayagraj": "allahabad",
+  "allahabad": "prayagraj",
+  "mughalsarai": "dd upadhyaya",
+  "banaras": "manduadih",
+  "lucknow nr": "lucknow",
+  "patna junction": "patna jn",
+  "mumbai csmt": "mumbai cst",
+  "mumbai cst": "mumbai csmt",
+  "bengaluru": "bangalore",
+  "bangalore": "bengaluru",
+  "kolkata howrah": "howrah",
+  "chennai central": "chennai",
+};
+
+function expandCodeAliases(code) {
+  const up = String(code || "").trim().toUpperCase();
+  const out = new Set([up]);
+  for (const group of CODE_ALIAS_GROUPS) {
+    if (group.includes(up)) group.forEach(c => out.add(c));
+  }
+  return out;
+}
+
+function stripStationSuffix(name) {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/\b(junction|jn\.?|central|cantt\.?|terminal|terminus|city|nr|sr|er|wr|cr|east|west|north|south|main)\b/g, " ")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function parseStationInput(raw) {
+  const s = String(raw || "").trim();
+  const codeMatch = s.match(/\(([A-Za-z]{1,6})\)\s*$/);
+  if (codeMatch) {
+    return { raw: s, explicitCode: codeMatch[1].toUpperCase(), name: s.slice(0, codeMatch.index).trim() };
+  }
+  return { raw: s, explicitCode: null, name: s };
+}
+
+const CITY_STATION_GROUPS = {
+  "delhi": ["NDLS", "DLI", "NZM", "ANVT", "DEE", "DEC"],
+  "mumbai": ["BCT", "MMCT", "CSTM", "CSMT", "LTT", "BDTS", "DR", "PNVL", "TNA"],
+  "kolkata": ["HWH", "SDAH", "KOAA", "SHM"],
+  "calcutta": ["HWH", "SDAH", "KOAA", "SHM"],
+  "chennai": ["MAS", "MS", "TBM"],
+  "bengaluru": ["SBC", "YPR", "YNK", "KJM"],
+  "bangalore": ["SBC", "YPR", "YNK", "KJM"],
+  "hyderabad": ["HYB", "SC", "KCG", "CHZ"],
+  "patna": ["PNBE", "RJPB", "DNR", "PNC"],
+  "lucknow": ["LKO", "LJN", "ASH", "GTNR"],
+  "varanasi": ["BSB", "BSBS", "MUV", "BCY"],
+  "prayagraj": ["PRYJ", "ALD", "PCOI", "PRG"],
+  "allahabad": ["PRYJ", "ALD", "PCOI", "PRG"],
+};
+
+function resolveStationCodes(rawInput) {
+  const { raw, explicitCode, name } = parseStationInput(rawInput);
+  if (!raw) return new Set();
+  const codes = new Set();
+
+  if (explicitCode) {
+    expandCodeAliases(explicitCode).forEach(c => codes.add(c));
+    return codes;
+  }
+
+  const upper = raw.toUpperCase();
+  const lower = name.toLowerCase();
+
+  // 0. Bare major city name (e.g. "Delhi", "Mumbai", "Patna") -> all major terminals of that city
+  if (CITY_STATION_GROUPS[lower]) {
+    CITY_STATION_GROUPS[lower].forEach(c => expandCodeAliases(c).forEach(x => codes.add(x)));
+    return codes;
+  }
+
+  // 1. Exact code match in stations table or alias groups
+  const byCode = db.prepare("SELECT code FROM stations WHERE UPPER(code) = ?").get(upper);
+  if (byCode) {
+    expandCodeAliases(byCode.code).forEach(c => codes.add(c));
+  } else if (/^[A-Z]{2,6}$/.test(upper)) {
+    for (const group of CODE_ALIAS_GROUPS) {
+      if (group.includes(upper)) group.forEach(c => codes.add(c));
+    }
+  }
+
+  // 2. Exact station name match (or aliased name)
+  const candidates = [lower];
+  if (NAME_ALIASES[lower]) candidates.push(NAME_ALIASES[lower]);
+  const stripped = stripStationSuffix(lower);
+  if (stripped && stripped.length >= 3 && stripped !== lower) candidates.push(stripped);
+
+  for (const cand of candidates) {
+    const exactRows = db.prepare("SELECT code FROM stations WHERE LOWER(name) = ?").all(cand);
+    for (const r of exactRows) expandCodeAliases(r.code).forEach(c => codes.add(c));
+  }
+
+  // 3. Prefix/word match on stations table when no exact hit
+  if (codes.size === 0) {
+    for (const cand of candidates) {
+      const rows = db.prepare(
+        "SELECT code, name FROM stations WHERE LOWER(name) LIKE ? LIMIT 40"
+      ).all(`${cand}%`);
+      for (const r of rows) {
+        const rn = r.name.toLowerCase();
+        if (rn === cand || rn.startsWith(cand + " ") || rn.startsWith(cand)) {
+          expandCodeAliases(r.code).forEach(c => codes.add(c));
+        }
+      }
+      if (codes.size > 0) break;
+    }
+  }
+
+  // 4. Fallback: search word inside station name (e.g. "Delhi" -> NDLS, NZM, DLI, DEE, DEC)
+  if (codes.size === 0 && stripped.length >= 3) {
+    const rows = db.prepare(
+      "SELECT code, name FROM stations WHERE LOWER(name) LIKE ? LIMIT 80"
+    ).all(`%${stripped}%`);
+    for (const r of rows) {
+      const words = r.name.toLowerCase().split(/[\s-]+/);
+      if (words.some(w => w.startsWith(stripped))) {
+        expandCodeAliases(r.code).forEach(c => codes.add(c));
+      }
+    }
+  }
+
+  return codes;
+}
+
+function stationMatches(stop, query, resolvedCodes = null) {
+  const { raw, explicitCode, name } = parseStationInput(query);
+  const stopCode = String(stop.code || "").toUpperCase();
+  if (explicitCode && expandCodeAliases(explicitCode).has(stopCode)) return true;
+  if (resolvedCodes && resolvedCodes.size > 0 && resolvedCodes.has(stopCode)) return true;
+
+  const q = name.trim().toLowerCase();
   if (!q) return false;
-  const name = stop.station.toLowerCase();
-  const code = stop.code.toLowerCase();
-  if (code === q || name === q) return true;
-  if (name.startsWith(q)) return true;
-  const words = name.split(/[\s-]+/);
+  const sName = stop.station.toLowerCase();
+  const sCode = stop.code.toLowerCase();
+  if (sCode === raw.toLowerCase() || sName === q) return true;
+  const qStripped = stripStationSuffix(q);
+  const sStripped = stripStationSuffix(sName);
+  if (qStripped.length >= 3 && (sStripped === qStripped || sName.startsWith(qStripped))) return true;
+  if (sName.startsWith(q)) return true;
+  const words = sName.split(/[\s-]+/);
   return words.some(w => w.startsWith(q) && (q.length >= 3 || w === q));
 }
 
@@ -253,25 +399,51 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
     return { total, items: rows.map(hydrateTrain) };
   }
 
-  // Case B: Station search — find candidate train IDs via indexed `train_stops` SQL!
+  // Case B: Station search — resolve codes (handling JN/NR/aliases like MMCT↔BCT, CSMT↔CSTM, PRYJ↔ALD)
+  const fromCodes = f ? resolveStationCodes(f) : new Set();
+  const toCodes = t ? resolveStationCodes(t) : new Set();
+  const fromNameParsed = parseStationInput(f).name.toLowerCase();
+  const toNameParsed = parseStationInput(t).name.toLowerCase();
+  const fromStripped = stripStationSuffix(fromNameParsed);
+  const toStripped = stripStationSuffix(toNameParsed);
+
+  const buildStopCond = (alias, codesSet, parsedName, strippedName) => {
+    const parts = [];
+    const args = [];
+    if (codesSet.size > 0) {
+      const codeArr = Array.from(codesSet);
+      parts.push(`UPPER(${alias}.code) IN (${codeArr.map(() => "?").join(",")})`);
+      args.push(...codeArr);
+    }
+    if (parsedName && codesSet.size === 0) {
+      parts.push(`LOWER(${alias}.station) LIKE ?`);
+      args.push(`%${parsedName}%`);
+      if (strippedName && strippedName.length >= 3 && strippedName !== parsedName) {
+        parts.push(`LOWER(${alias}.station) LIKE ?`);
+        args.push(`%${strippedName}%`);
+      }
+    }
+    if (!parts.length) return { sql: "1=0", args: [] };
+    return { sql: `(${parts.join(" OR ")})`, args };
+  };
+
   const candidateIds = new Set();
   if (f && t) {
-    const fUpper = f.toUpperCase();
-    const tUpper = t.toUpperCase();
+    const c1 = buildStopCond("s1", fromCodes, fromNameParsed, fromStripped);
+    const c2 = buildStopCond("s2", toCodes, toNameParsed, toStripped);
     const rows = db.prepare(`
       SELECT DISTINCT s1.train_id
       FROM train_stops s1
       JOIN train_stops s2 ON s1.train_id = s2.train_id AND s2.stop_order > s1.stop_order
-      WHERE (UPPER(s1.code) = ? OR LOWER(s1.station) LIKE ?)
-        AND (UPPER(s2.code) = ? OR LOWER(s2.station) LIKE ?)
-    `).all(fUpper, `%${f.toLowerCase()}%`, tUpper, `%${t.toLowerCase()}%`);
+      WHERE ${c1.sql} AND ${c2.sql}
+    `).all(...c1.args, ...c2.args);
     for (const r of rows) candidateIds.add(r.train_id);
   } else {
-    const term = f || t;
-    const rows = db.prepare(`
-      SELECT DISTINCT train_id FROM train_stops
-      WHERE UPPER(code) = ? OR LOWER(station) LIKE ?
-    `).all(term.toUpperCase(), `%${term.toLowerCase()}%`);
+    const termCodes = f ? fromCodes : toCodes;
+    const termName = f ? fromNameParsed : toNameParsed;
+    const termStripped = f ? fromStripped : toStripped;
+    const c = buildStopCond("s", termCodes, termName, termStripped);
+    const rows = db.prepare(`SELECT DISTINCT s.train_id FROM train_stops s WHERE ${c.sql}`).all(...c.args);
     for (const r of rows) candidateIds.add(r.train_id);
   }
 
@@ -284,16 +456,16 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
     if (q && !train.number.includes(q) && !train.name.toLowerCase().includes(q.toLowerCase())) continue;
 
     if (f && t) {
-      const fromIdx = train.stops.findIndex(s => stationMatches(s, f));
+      const fromIdx = train.stops.findIndex(s => stationMatches(s, f, fromCodes));
       if (fromIdx < 0) continue;
-      const toIdx = train.stops.findIndex((s, i) => i > fromIdx && stationMatches(s, t));
+      const toIdx = train.stops.findIndex((s, i) => i > fromIdx && stationMatches(s, t, toCodes));
       if (toIdx < 0) continue;
       matched.push(applySegmentSlice(train, fromIdx, toIdx));
     } else if (f) {
-      const fromIdx = train.stops.findIndex(s => stationMatches(s, f));
+      const fromIdx = train.stops.findIndex(s => stationMatches(s, f, fromCodes));
       if (fromIdx >= 0 && fromIdx < train.stops.length - 1) matched.push({ ...train, isSegment: fromIdx > 0 });
     } else {
-      const toIdx = train.stops.findIndex(s => stationMatches(s, t));
+      const toIdx = train.stops.findIndex(s => stationMatches(s, t, toCodes));
       if (toIdx > 0) matched.push({ ...train, isSegment: toIdx < train.stops.length - 1 });
     }
   }
@@ -323,23 +495,30 @@ export function searchTrainsPaged({ from = "", to = "", query = "", classFilter 
 export function getStationBoard(codeOrName) {
   const raw = String(codeOrName || "").trim();
   if (!raw) return null;
-  let station = db.prepare("SELECT code, name, lat, lng, state, zone FROM stations WHERE UPPER(code) = ?").get(raw.toUpperCase());
+  const codes = resolveStationCodes(raw);
+  let station = null;
+  for (const c of codes) {
+    const found = db.prepare("SELECT code, name, lat, lng, state, zone FROM stations WHERE UPPER(code) = ?").get(c);
+    if (found) { station = found; break; }
+  }
   if (!station) {
     station = db.prepare("SELECT code, name, lat, lng, state, zone FROM stations WHERE LOWER(name) LIKE ? ORDER BY name ASC LIMIT 1").get(`%${raw.toLowerCase()}%`);
   }
   if (!station) return null;
 
+  const queryCodes = Array.from(expandCodeAliases(station.code));
+  const placeholders = queryCodes.map(() => "?").join(",");
   const rows = db.prepare(`
     SELECT t.number, t.name, t.type, t.from_station, t.to_station,
            s.arrival, s.departure, s.platform, s.stop_order,
            (SELECT MAX(stop_order) FROM train_stops WHERE train_id = t.id) AS max_order
     FROM train_stops s
     JOIN trains t ON t.id = s.train_id
-    WHERE UPPER(s.code) = ?
+    WHERE UPPER(s.code) IN (${placeholders})
     ORDER BY
       CASE WHEN s.departure != 'End' AND s.departure != '—' THEN s.departure ELSE s.arrival END ASC
     LIMIT 120
-  `).all(station.code.toUpperCase());
+  `).all(...queryCodes);
 
   let departures = 0;
   let arrivals = 0;
@@ -378,6 +557,13 @@ export function findConnectingRoutes(fromQuery, toQuery) {
   const to = String(toQuery || "").trim();
   if (!from || !to) return [];
 
+  const fromCodes = Array.from(resolveStationCodes(from));
+  const toCodes = Array.from(resolveStationCodes(to));
+  if (!fromCodes.length || !toCodes.length) return [];
+
+  const fPh = fromCodes.map(() => "?").join(",");
+  const tPh = toCodes.map(() => "?").join(",");
+
   const fromRows = db.prepare(`
     SELECT DISTINCT s1.train_id, s1.station AS orig_name, s1.code AS orig_code, s1.departure AS orig_dep, s1.distance_km AS orig_km,
            s2.station AS hub_name, s2.code AS hub_code, s2.arrival AS hub_arr, s2.distance_km AS hub_km,
@@ -385,9 +571,9 @@ export function findConnectingRoutes(fromQuery, toQuery) {
     FROM train_stops s1
     JOIN train_stops s2 ON s1.train_id = s2.train_id AND s2.stop_order > s1.stop_order
     JOIN trains t ON t.id = s1.train_id
-    WHERE (UPPER(s1.code) = ? OR LOWER(s1.station) LIKE ?)
-    LIMIT 200
-  `).all(from.toUpperCase(), `${from.toLowerCase()}%`);
+    WHERE UPPER(s1.code) IN (${fPh})
+    LIMIT 250
+  `).all(...fromCodes);
 
   if (!fromRows.length) return [];
 
@@ -398,9 +584,9 @@ export function findConnectingRoutes(fromQuery, toQuery) {
     FROM train_stops s1
     JOIN train_stops s2 ON s1.train_id = s2.train_id AND s2.stop_order > s1.stop_order
     JOIN trains t ON t.id = s1.train_id
-    WHERE (UPPER(s2.code) = ? OR LOWER(s2.station) LIKE ?)
-    LIMIT 200
-  `).all(to.toUpperCase(), `${to.toLowerCase()}%`);
+    WHERE UPPER(s2.code) IN (${tPh})
+    LIMIT 250
+  `).all(...toCodes);
 
   const toByHub = new Map();
   for (const r of toRows) {
