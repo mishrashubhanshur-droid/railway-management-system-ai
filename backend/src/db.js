@@ -291,7 +291,6 @@ if (stopsTotalCount < 300000 && fs.existsSync(stopsAllFile)) {
   `);
 
   db.pragma("synchronous = OFF");
-  db.pragma("journal_mode = MEMORY");
   db.exec("DROP INDEX IF EXISTS idx_train_stops_train_id");
   db.exec("DROP INDEX IF EXISTS idx_train_stops_code");
   db.exec("DROP INDEX IF EXISTS idx_stops_code_nocase");
@@ -339,8 +338,17 @@ if (stopsTotalCount < 300000 && fs.existsSync(stopsAllFile)) {
     CREATE INDEX IF NOT EXISTS idx_train_stops_train_id ON train_stops(train_id, stop_order);
     CREATE INDEX IF NOT EXISTS idx_stops_code_nocase ON train_stops(code COLLATE NOCASE);
   `);
+  db.pragma("synchronous = NORMAL");
+} else {
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_train_stops_train_id ON train_stops(train_id, stop_order);
+    CREATE INDEX IF NOT EXISTS idx_stops_code_nocase ON train_stops(code COLLATE NOCASE);
+  `);
+}
 
-  // Precompute station busyness count for instant smart autocomplete sorting
+// Always ensure stations.train_count is populated (covers reused/migrated DBs where stops already exist)
+const populatedStations = db.prepare("SELECT COUNT(*) AS c FROM stations WHERE train_count > 0").get().c;
+if (populatedStations === 0) {
   db.exec("UPDATE stations SET train_count = 0");
   const counts = db.prepare("SELECT UPPER(code) AS code, COUNT(DISTINCT train_id) AS c FROM train_stops GROUP BY UPPER(code)").all();
   const updSt = db.prepare("UPDATE stations SET train_count = ? WHERE UPPER(code) = ?");
@@ -348,13 +356,8 @@ if (stopsTotalCount < 300000 && fs.existsSync(stopsAllFile)) {
     for (const r of counts) updSt.run(r.c, r.code);
   });
   countTx();
-  db.pragma("journal_mode = WAL");
-  db.pragma("synchronous = NORMAL");
-} else {
-  db.exec(`
-    CREATE INDEX IF NOT EXISTS idx_train_stops_train_id ON train_stops(train_id, stop_order);
-    CREATE INDEX IF NOT EXISTS idx_stops_code_nocase ON train_stops(code COLLATE NOCASE);
-  `);
+  const finalNz = db.prepare("SELECT COUNT(*) AS c FROM stations WHERE train_count > 0").get().c;
+  console.log(`[db] populated train_count for ${finalNz} stations across ${counts.length} stop codes (db=${dbPath})`);
 }
 
 export default db;
